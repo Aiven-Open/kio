@@ -56,8 +56,10 @@ impl InputBuffer {
     pub(crate) fn at(&self, offset: usize) -> PyResult<&[u8]> {
         let data_pointer = self.buffer.buf_ptr() as *const u8;
         let data_size = self.buffer.item_count();
-        // SAFETY: the buffer is C-contiguous with data_size one-byte items, and stays
-        // exported until self is dropped, which the returned borrow rules out.
+        // SAFETY: The readers need a &[u8], while PyBuffer only lends its contents as
+        // cells, as other code may write to them. The buffer is C-contiguous with
+        // data_size one-byte items, and stays exported until self is dropped, which
+        // the returned borrow rules out.
         let data = unsafe { std::slice::from_raw_parts(data_pointer, data_size) };
         let Some(data) = data.get(offset..) else {
             return error_buffer_exhausted();

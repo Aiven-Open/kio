@@ -307,9 +307,13 @@ pub(crate) fn parse_entity(
     // with no __post_init__, so PyObject_GenericSetAttr writes the same
     // member_descriptor slots that __init__ would have written, without the
     // overhead of dict creation, dict lookup, and Python function dispatch.
-    // Slot memory is zeroed by PyType_GenericAlloc; NULL slots are safe for GC
-    // traversal (Py_VISIT skips NULL), so partial initialisation during parsing is
-    // safe even if a GC cycle runs between attribute writes.
+    //
+    // SAFETY: PyO3 has no safe way to create an instance without calling its class,
+    // which would run __init__. PyType_GenericAlloc needs the GIL, which py proves
+    // is held, and a type object, which entity_type is. It returns a new reference,
+    // or NULL with an exception set. The slots start out NULL, which reading raises
+    // AttributeError for, and which deallocation and garbage collection skip, so the
+    // entity is safe to drop before all of them are written.
     let obj = unsafe {
         let tp = schema.entity_type.as_ptr() as *mut pyo3::ffi::PyTypeObject;
         let raw = pyo3::ffi::PyType_GenericAlloc(tp, 0);
@@ -321,6 +325,11 @@ pub(crate) fn parse_entity(
 
     for (py_name, field_schema) in &schema.field_schemas {
         let (val, sz) = read_field(py, field_schema, data, cursor)?;
+        // SAFETY: Setting an attribute through PyO3 calls the class's __setattr__,
+        // which raises for a frozen dataclass, while PyObject_GenericSetAttr writes
+        // the slot as object.__setattr__ does. It needs the GIL, which py proves is
+        // held, and three objects that stay alive during the call, which obj, py_name
+        // and val do. It returns -1 with an exception set on failure.
         unsafe {
             if pyo3::ffi::PyObject_GenericSetAttr(
                 obj.as_ptr(),
@@ -371,6 +380,7 @@ pub(crate) fn parse_entity(
             Some(v) => v.into_bound(py).into_any(),
             None => implicit_default.bind(py).to_owned(),
         };
+        // SAFETY: As for the fields above.
         unsafe {
             if pyo3::ffi::PyObject_GenericSetAttr(
                 obj.as_ptr(),

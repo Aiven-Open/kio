@@ -12,3 +12,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = "0.29.0"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
