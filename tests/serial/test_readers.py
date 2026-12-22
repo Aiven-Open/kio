@@ -14,6 +14,9 @@ from uuid import UUID
 
 import pytest
 
+from hypothesis import example
+from hypothesis import given
+from hypothesis.strategies import integers
 from typing_extensions import Buffer
 
 from kio.schema.errors import ErrorCode
@@ -868,6 +871,16 @@ class TestReadDatetimeI64:
         result, size = read_datetime_i64(self.upper_limit_as_bytes, 0)
         assert result == self.upper_limit
         assert size == 8
+
+    @given(integers(0, 253_402_300_799_999))
+    # Past 2^33 seconds, a float of seconds misses some milliseconds.
+    @example(8_796_093_022_207)
+    @example(253_402_300_799_999)
+    def test_reads_milliseconds_exactly(self, timestamp_ms: int) -> None:
+        result, _ = read_datetime_i64(struct.pack(">q", timestamp_ms), 0)
+        assert result == self.lower_limit + datetime.timedelta(
+            milliseconds=timestamp_ms
+        )
 
     # As -1 is special null marker, also test with -2.
     @pytest.mark.parametrize("value", (-1, -2))
