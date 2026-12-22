@@ -17,6 +17,7 @@ from kio.records.schema import RecordBatch
 from kio.records.schema import RecordHeader
 from kio.records.writers import write_new_batch
 from kio.serial.errors import BufferUnderflow
+from kio.serial.errors import OutOfBoundValue
 from kio.serial.writers import write_int8
 from kio.serial.writers import write_int16
 from kio.serial.writers import write_int32
@@ -130,6 +131,37 @@ class TestReadRecord:
             ),
         ):
             read_record(buffer.getvalue(), i64(0), i64(0), 0)
+
+    @pytest.mark.parametrize(
+        ("base_timestamp", "timestamp_delta"),
+        ((-1, 0), (0, -1), (5, -6)),
+    )
+    def test_raises_out_of_bound_value_for_negative_timestamp(
+        self,
+        buffer: BytesIO,
+        base_timestamp: int,
+        timestamp_delta: int,
+    ) -> None:
+        # record length
+        write_signed_varint(buffer, 6)
+        # attributes
+        write_int8(buffer, i8(0))
+        # timestamp delta
+        write_signed_varlong(buffer, timestamp_delta)
+        # offset delta
+        write_signed_varint(buffer, 0)
+        # key
+        write_signed_varint(buffer, -1)
+        # value
+        write_signed_varint(buffer, -1)
+        # header count
+        write_signed_varint(buffer, 0)
+
+        with pytest.raises(
+            OutOfBoundValue,
+            match=r"^Cannot parse negative timestamp$",
+        ):
+            read_record(buffer.getvalue(), i64(base_timestamp), i64(0), 0)
 
 
 class TestReadBatch:
