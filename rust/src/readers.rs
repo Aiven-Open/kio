@@ -35,6 +35,11 @@ pub(crate) fn data_from_input(
             "Received writable byte buffer where read-only was expected",
         ));
     }
+    if !buffer.is_c_contiguous() {
+        return Err(PyValueError::new_err(
+            "Received non-contiguous byte buffer where contiguous was expected",
+        ));
+    }
     let data_size = buffer.item_count();
     if data_size < offset {
         return error_buffer_exhausted();

@@ -883,6 +883,22 @@ class TestReadNullableDatetimeI64:
             read_nullable_datetime_i64(struct.pack(">q", -2), 0)
 
 
+class TestInputBuffer:
+    @pytest.mark.parametrize(
+        "buffer",
+        [
+            pytest.param(memoryview(bytes(range(8)))[::-1], id="reversed"),
+            pytest.param(memoryview(bytes(range(16)))[::2], id="strided"),
+        ],
+    )
+    def test_raises_value_error_for_non_contiguous_buffer(
+        self,
+        buffer: memoryview,
+    ) -> None:
+        with pytest.raises(ValueError, match=r"^Received non-contiguous byte buffer"):
+            read_uint64(buffer, 0)
+
+
 def _typecheck_reader_return_types(
     buffer: Buffer,
     offset: int,
