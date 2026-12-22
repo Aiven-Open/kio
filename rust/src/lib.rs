@@ -2,6 +2,7 @@ use pyo3::prelude::*;
 
 mod datetime;
 mod entity;
+mod instance;
 mod parse;
 mod py_imports;
 mod readers;
