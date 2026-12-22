@@ -9,6 +9,7 @@ from crc32c import crc32c
 from typing_extensions import Buffer
 
 from kio.serial.errors import BufferUnderflow
+from kio.serial.errors import OutOfBoundValue
 from kio.serial.readers import Reader
 from kio.serial.readers import SizedResult
 from kio.serial.readers import read_int8
@@ -79,7 +80,10 @@ def read_record(
     record_length, offset = _read_add_size(buffer, offset, read_signed_varint)
     length_start_offset = offset
     attributes, offset = _read_add_size(buffer, offset, read_int8)
-    timestamp_value, offset = _read_add_size(buffer, offset, read_signed_varlong)
+    timestamp_delta, offset = _read_add_size(buffer, offset, read_signed_varlong)
+    timestamp_ms = base_timestamp + timestamp_delta
+    if timestamp_ms < 0:
+        raise OutOfBoundValue("Cannot parse negative timestamp")
     offset_value, offset = _read_add_size(buffer, offset, read_signed_varint)
     key, offset = _read_add_size(
         buffer,
@@ -107,8 +111,7 @@ def read_record(
         Record(
             attributes=attributes,
             timestamp=TZAwareMicros.parse(
-                _epoch
-                + datetime.timedelta(milliseconds=base_timestamp + timestamp_value)
+                _epoch + datetime.timedelta(milliseconds=timestamp_ms)
             ),
             offset=i64(base_offset + offset_value),
             key=key,
