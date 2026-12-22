@@ -95,9 +95,11 @@ def read_record(
         offset,
         read_signed_compact_string_as_bytes_nullable,
     )
-    headers_length, offset = _read_add_size(buffer, offset, read_signed_varint)
+    header_count, offset = _read_add_size(buffer, offset, read_signed_varint)
+    if header_count < 0:
+        raise ValueError(f"Invalid header count: {header_count}")
     headers = []
-    for _ in range(headers_length):
+    for _ in range(header_count):
         header, offset = _read_add_size(buffer, offset, read_header)
         headers.append(header)
 
@@ -151,9 +153,11 @@ def read_batch(buffer: Buffer, offset: int) -> SizedResult[RecordBatch]:
     producer_epoch, offset = _read_add_size(buffer, offset, read_int16)
     base_sequence, offset = _read_add_size(buffer, offset, read_int32)
 
-    num_records, offset = _read_add_size(buffer, offset, read_int32)
+    record_count, offset = _read_add_size(buffer, offset, read_int32)
+    if record_count < 0:
+        raise ValueError(f"Invalid record count: {record_count}")
     records = []
-    for _ in range(num_records):
+    for _ in range(record_count):
         record, size = read_record(buffer, base_timestamp, base_offset, offset)
         offset += size
         records.append(record)

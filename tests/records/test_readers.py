@@ -163,6 +163,69 @@ class TestReadRecord:
         ):
             read_record(buffer.getvalue(), i64(base_timestamp), i64(0), 0)
 
+    def test_raises_value_error_for_negative_header_count(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        # record length
+        write_signed_varint(buffer, 6)
+        # attributes
+        write_int8(buffer, i8(0))
+        # timestamp delta
+        write_signed_varlong(buffer, 0)
+        # offset delta
+        write_signed_varint(buffer, 0)
+        # key
+        write_signed_varint(buffer, -1)
+        # value
+        write_signed_varint(buffer, -1)
+        # header count
+        write_signed_varint(buffer, -1)
+
+        with pytest.raises(
+            ValueError,
+            match=r"^Invalid header count: -1$",
+        ):
+            read_record(buffer.getvalue(), i64(0), i64(0), 0)
+
+
+def write_raw_batch(
+    buffer: BytesIO,
+    record_count: int,
+    records_data: bytes,
+) -> None:
+    with BytesIO() as checksummed:
+        # attributes
+        write_int16(checksummed, i16(0))
+        # last offset delta
+        write_int32(checksummed, i32(0))
+        # base timestamp
+        write_int64(checksummed, i64(0))
+        # max timestamp
+        write_int64(checksummed, i64(0))
+        # producer id
+        write_int64(checksummed, i64(-1))
+        # producer epoch
+        write_int16(checksummed, i16(-1))
+        # base sequence
+        write_int32(checksummed, i32(-1))
+        write_int32(checksummed, i32(record_count))
+        checksummed.write(records_data)
+        checksummed_data = checksummed.getvalue()
+
+    # base offset
+    write_int64(buffer, i64(0))
+    # batch length, covering partition leader epoch, magic byte, crc, and the
+    # checksummed data
+    write_int32(buffer, i32(9 + len(checksummed_data)))
+    # partition leader epoch
+    write_int32(buffer, i32(0))
+    # magic byte value
+    write_int8(buffer, RecordBatch.magic)
+    # crc
+    write_uint32(buffer, u32(crc32c(checksummed_data)))
+    buffer.write(checksummed_data)
+
 
 class TestReadBatch:
     def test_can_read_record_batches(self) -> None:
@@ -348,39 +411,8 @@ class TestReadBatch:
         self,
         buffer: BytesIO,
     ) -> None:
-        with BytesIO() as checksummed:
-            # attributes
-            write_int16(checksummed, i16(0))
-            # last offset delta
-            write_int32(checksummed, i32(0))
-            # base timestamp
-            write_int64(checksummed, i64(0))
-            # max timestamp
-            write_int64(checksummed, i64(0))
-            # producer id
-            write_int64(checksummed, i64(-1))
-            # producer epoch
-            write_int16(checksummed, i16(-1))
-            # base sequence
-            write_int32(checksummed, i32(-1))
-            # record count
-            write_int32(checksummed, i32(0))
-            # trailing byte not accounted for by any record
-            write_int8(checksummed, i8(0))
-            checksummed_data = checksummed.getvalue()
-
-        # base offset
-        write_int64(buffer, i64(0))
-        # batch length, covering partition leader epoch, magic byte, crc, and the
-        # checksummed data
-        write_int32(buffer, i32(9 + len(checksummed_data)))
-        # partition leader epoch
-        write_int32(buffer, i32(0))
-        # magic byte value
-        write_int8(buffer, RecordBatch.magic)
-        # crc
-        write_uint32(buffer, u32(crc32c(checksummed_data)))
-        buffer.write(checksummed_data)
+        # A trailing byte not accounted for by any record.
+        write_raw_batch(buffer, record_count=0, records_data=b"\x00")
 
         with pytest.raises(
             ValueError,
@@ -388,5 +420,17 @@ class TestReadBatch:
                 r"^Record batch data contains inconsistently sized data that does "
                 r"not match the batch length$"
             ),
+        ):
+            read_batch(buffer.getvalue(), 0)
+
+    def test_raises_value_error_for_negative_record_count(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        write_raw_batch(buffer, record_count=-1, records_data=b"")
+
+        with pytest.raises(
+            ValueError,
+            match=r"^Invalid record count: -1$",
         ):
             read_batch(buffer.getvalue(), 0)
