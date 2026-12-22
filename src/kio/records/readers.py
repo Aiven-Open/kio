@@ -150,8 +150,6 @@ def read_batch(buffer: Buffer, offset: int) -> SizedResult[RecordBatch]:
     for _ in range(num_records):
         record, size = read_record(buffer, base_timestamp, base_offset, offset)
         offset += size
-        if record.timestamp.timestamp() > max_timestamp:
-            raise ValueError("Record has timestamp larger than batch max timestamp")
         records.append(record)
 
     if offset != batch_start_offset + batch_length:
