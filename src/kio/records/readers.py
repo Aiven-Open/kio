@@ -128,8 +128,11 @@ def read_batch(buffer: Buffer, offset: int) -> SizedResult[RecordBatch]:
     start_offset = offset
     base_offset, offset = _read_add_size(buffer, offset, read_int64)
     batch_length, offset = _read_add_size(buffer, offset, read_int32)
-    # Keep track of "batch start" to validate byte length adds up.
-    batch_start_offset = offset
+    if batch_length < 0:
+        raise ValueError(f"Invalid record batch length: {batch_length}")
+    batch_end_offset = offset + batch_length
+    if memoryview(buffer).nbytes < batch_end_offset:
+        raise BufferUnderflow("Buffer is exhausted")
 
     partition_leader_epoch, offset = _read_add_size(buffer, offset, read_int32)
     # Read and validate magic byte.
@@ -140,7 +143,7 @@ def read_batch(buffer: Buffer, offset: int) -> SizedResult[RecordBatch]:
     # Read checksum, then calculate checksum of rest of batch and verify it against
     # the read value.
     crc, offset = _read_add_size(buffer, offset, read_uint32)
-    if crc != crc32c(memoryview(buffer)[offset : batch_start_offset + batch_length]):
+    if crc != crc32c(memoryview(buffer)[offset:batch_end_offset]):
         raise ValueError("Checksum mismatch when reading record batch")
 
     attributes, offset = _read_add_size(buffer, offset, read_int16)
@@ -162,7 +165,7 @@ def read_batch(buffer: Buffer, offset: int) -> SizedResult[RecordBatch]:
         offset += size
         records.append(record)
 
-    if offset != batch_start_offset + batch_length:
+    if offset != batch_end_offset:
         raise ValueError(
             "Record batch data contains inconsistently sized data that does not match "
             "the batch length"
