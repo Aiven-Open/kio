@@ -277,7 +277,7 @@ class TestReadBatch:
         ):
             read_batch(buffer.getvalue(), 0)
 
-    def test_raises_value_error_for_timestamp_larger_than_max(
+    def test_can_read_log_append_time_batch_with_record_past_max_timestamp(
         self,
         buffer: BytesIO,
     ) -> None:
@@ -285,10 +285,11 @@ class TestReadBatch:
             buffer,
             RecordBatch(
                 base_offset=i64(0),
-                batch_length=i32(60),
-                partition_leader_epoch=i16(0),
-                crc=u32(3388129145),
-                attributes=i16(0),
+                batch_length=i32(59),
+                partition_leader_epoch=i32(0),
+                crc=u32(3920525647),
+                # The timestamp type bit, set for log-append time.
+                attributes=i16(0b1000),
                 last_offset_delta=i32(0),
                 base_timestamp=i64(0),
                 max_timestamp=i64(0),
@@ -310,11 +311,13 @@ class TestReadBatch:
             ),
         )
 
-        with pytest.raises(
-            ValueError,
-            match=r"^Record has timestamp larger than batch max timestamp$",
-        ):
-            read_batch(buffer.getvalue(), 0)
+        batch, size = read_batch(buffer.getvalue(), 0)
+
+        assert size == len(buffer.getvalue())
+        assert batch.attributes == 0b1000
+        assert batch.max_timestamp == 0
+        (record,) = batch.records
+        assert record.timestamp == datetime.datetime(1970, 1, 1, 1, tzinfo=datetime.UTC)
 
     def test_raises_value_error_for_inconsistent_batch_length(
         self,
