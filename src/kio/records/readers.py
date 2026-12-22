@@ -2,6 +2,7 @@
 # https://kafka.apache.org/documentation/#messageformat
 import datetime
 
+from typing import Final
 from typing import TypeVar
 
 from crc32c import crc32c
@@ -23,6 +24,8 @@ from kio.static.primitive import i64
 from .schema import Record
 from .schema import RecordBatch
 from .schema import RecordHeader
+
+_epoch: Final = datetime.datetime.fromtimestamp(0, datetime.UTC)
 
 
 def read_signed_compact_string_as_bytes_nullable(
@@ -104,10 +107,8 @@ def read_record(
         Record(
             attributes=attributes,
             timestamp=TZAwareMicros.parse(
-                datetime.datetime.fromtimestamp(
-                    (base_timestamp + timestamp_value) / 1000,
-                    datetime.UTC,
-                ).replace(microsecond=0)
+                _epoch
+                + datetime.timedelta(milliseconds=base_timestamp + timestamp_value)
             ),
             offset=i64(base_offset + offset_value),
             key=key,

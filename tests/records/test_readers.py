@@ -152,7 +152,7 @@ class TestReadBatch:
         (record,) = batch.records
         assert record.attributes == 0
         assert record.timestamp == datetime.datetime(
-            2017, 8, 20, 11, 50, 38, tzinfo=datetime.UTC
+            2017, 8, 20, 11, 50, 38, 908000, tzinfo=datetime.UTC
         )
         assert record.offset == 0
         assert record.key is None
@@ -175,7 +175,7 @@ class TestReadBatch:
         first_record, second_record = batch.records
         assert first_record.attributes == 0
         assert first_record.timestamp == datetime.datetime(
-            2017, 8, 20, 11, 52, 39, tzinfo=datetime.UTC
+            2017, 8, 20, 11, 52, 39, 532000, tzinfo=datetime.UTC
         )
         assert first_record.offset == 1
         assert first_record.key is None
@@ -183,7 +183,7 @@ class TestReadBatch:
         assert first_record.headers == ()
         assert second_record.attributes == 0
         assert second_record.timestamp == datetime.datetime(
-            2017, 8, 20, 11, 52, 39, tzinfo=datetime.UTC
+            2017, 8, 20, 11, 52, 39, 700000, tzinfo=datetime.UTC
         )
         assert second_record.offset == 2
         assert second_record.key is None
@@ -206,7 +206,7 @@ class TestReadBatch:
         (record,) = batch.records
         assert record.attributes == 0
         assert record.timestamp == datetime.datetime(
-            2017, 8, 20, 11, 52, 42, tzinfo=datetime.UTC
+            2017, 8, 20, 11, 52, 42, 141000, tzinfo=datetime.UTC
         )
         assert record.offset == 3
         assert record.key is None
@@ -229,7 +229,7 @@ class TestReadBatch:
         (record,) = batch.records
         assert record.attributes == 0
         assert record.timestamp == datetime.datetime(
-            2018, 8, 29, 12, 44, 44, tzinfo=datetime.UTC
+            2018, 8, 29, 12, 44, 44, 353000, tzinfo=datetime.UTC
         )
         assert record.offset == 0
         assert record.key is None
