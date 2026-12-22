@@ -321,6 +321,47 @@ class TestReadUnsignedVarint(BufferUnderflowContract):
             self.read(buffer)
 
 
+class TestReadUnsignedVarlong(BufferUnderflowContract):
+    reader = staticmethod(read_unsigned_varlong)
+    valid_serialization = b"\x00"
+
+    @pytest.mark.parametrize(
+        "byte_value, expected",
+        [
+            (b"\x00", 0),
+            (b"\x7f", 127),
+            (b"\xff\xff\xff\xff\x0f", 2**32 - 1),
+            (b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01", 2**64 - 1),
+        ],
+    )
+    def test_can_read_known_value(
+        self,
+        buffer: io.BytesIO,
+        byte_value: bytes,
+        expected: int,
+    ) -> None:
+        buffer.write(byte_value)
+        result, size = self.read(buffer)
+        assert result == expected
+        assert size == len(byte_value)
+
+    @pytest.mark.parametrize(
+        "byte_value",
+        [
+            b"\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02",  # 2**64
+            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f",  # 2**70 - 1
+        ],
+    )
+    def test_raises_out_of_bound_value_for_value_exceeding_64_bits(
+        self,
+        buffer: io.BytesIO,
+        byte_value: bytes,
+    ) -> None:
+        buffer.write(byte_value)
+        with pytest.raises(OutOfBoundValue, match=r"^Varlong exceeds"):
+            self.read(buffer)
+
+
 class TestReadFloat64(BufferUnderflowContract):
     reader = staticmethod(read_float64)
     valid_serialization = struct.pack(">d", 0)

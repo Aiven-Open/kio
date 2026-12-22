@@ -207,8 +207,8 @@ pub fn read_unsigned_varint(py: Python, buffered: Py<PyAny>, offset: usize) -> S
 // See description and Kafka implementation.
 // https://developers.google.com/protocol-buffers/docs/encoding?csw=1#varints
 // https://github.com/apache/kafka/blob/ef96ac07f565a73e35c5b0f4c56c8e87cfbaaf59/clients/src/main/java/org/apache/kafka/common/utils/ByteUtils.java#L262
-pub(crate) fn internal_read_unsigned_varlong(bytes: &[u8]) -> SizedResult<usize> {
-    let mut result: usize = 0;
+pub(crate) fn internal_read_unsigned_varlong(bytes: &[u8]) -> SizedResult<u64> {
+    let mut result: u128 = 0;
     let mut byte_count = 0;
     let mut shift: u8 = 0;
 
@@ -223,7 +223,7 @@ pub(crate) fn internal_read_unsigned_varlong(bytes: &[u8]) -> SizedResult<usize>
             byte_count += 1;
             // Add 7 least significant bits to the result.
             let seven_bit_chunk = byte & 0b01111111;
-            result |= usize::from(seven_bit_chunk) << shift;
+            result |= u128::from(seven_bit_chunk) << shift;
             // Increase shift by 7 on each iteration.
             shift += 7;
             // If the most significant bit is 1, continue. Otherwise, stop.
@@ -235,11 +235,16 @@ pub(crate) fn internal_read_unsigned_varlong(bytes: &[u8]) -> SizedResult<usize>
         }
     }
 
-    Ok((result, byte_count))
+    match u64::try_from(result) {
+        Ok(value) => Ok((value, byte_count)),
+        Err(_) => Err(kio_errors::OutOfBoundValue::new_err(
+            "Varlong exceeds the range of a 64-bit unsigned integer",
+        )),
+    }
 }
 
 #[pyfunction]
-pub fn read_unsigned_varlong(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<usize> {
+pub fn read_unsigned_varlong(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<u64> {
     internal_read_unsigned_varlong(data_from_input(py, buffered, offset)?)
 }
 
@@ -256,7 +261,7 @@ pub fn read_signed_varint(py: Python, buffered: Py<PyAny>, offset: usize) -> Siz
 #[pyfunction]
 pub fn read_signed_varlong(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<i64> {
     let (enc, size) = internal_read_unsigned_varlong(data_from_input(py, buffered, offset)?)?;
-    Ok((zigzag_decode(enc as u64), size))
+    Ok((zigzag_decode(enc), size))
 }
 
 pub(crate) fn internal_read_float64(bytes: &[u8]) -> SizedResult<f64> {
