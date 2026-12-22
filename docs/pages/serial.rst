@@ -13,6 +13,14 @@ Serial
       instead of raising.
    :rtype: Reader[Entity | None]
 
+   .. warning::
+
+      ``entity_type`` and the entity classes nested in it must be immutable, as all
+      of kio's schema classes are, and the entities the reader returns must not be
+      mutated, such as with :func:`object.__setattr__`. The garbage collector
+      doesn't track those entities, nor the UUIDs and arrays inside them, so it
+      would never free a reference cycle that runs through one of them.
+
 .. autofunction:: kio.serial.entity_writer
 
 Readers
