@@ -5,6 +5,13 @@
 //! parse loop never needs a wrapping callable: every `PrimitiveKind` variant already
 //! produces the right Python type directly (plain `int`, `str`, `bytes`, `uuid.UUID`,
 //! `ErrorCode`, …).
+//!
+//! Parsing must not run Python code, such as a Python-level `__init__`. Besides being
+//! slow in itself, running Python code is when a garbage collection that allocations
+//! have scheduled gets to run, so a Python call per value would collect garbage
+//! repeatedly while a large message is parsed. When parsing runs no Python code, a
+//! message is collected at most once, after the reader returns. Entities, `uuid.UUID`
+//! and `datetime` values are therefore built through the C API.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
