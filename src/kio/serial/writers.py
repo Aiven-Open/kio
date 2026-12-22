@@ -7,7 +7,6 @@ from collections.abc import Callable
 from collections.abc import Sequence
 from contextlib import closing
 from typing import IO
-from typing import Final
 from typing import TypeAlias
 from typing import TypeVar
 from uuid import UUID
@@ -87,9 +86,6 @@ def _write_varint(buffer: Writable, value: int) -> None:
     # Add (implicitly) 0 as the most significant bit - the indicator of the last
     # 7-bit chunk.
     buffer.write(seven_bit_chunk.to_bytes(1, "little"))
-
-
-unsigned_varint_upper_limit: Final = 2**31 - 1
 
 
 def write_unsigned_varint(buffer: Writable, value: uvarint) -> None:
