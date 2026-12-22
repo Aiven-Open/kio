@@ -434,3 +434,27 @@ class TestReadBatch:
             match=r"^Invalid record count: -1$",
         ):
             read_batch(buffer.getvalue(), 0)
+
+    def test_raises_value_error_for_negative_batch_length(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        # base offset
+        write_int64(buffer, i64(0))
+        # batch length
+        write_int32(buffer, i32(-1))
+
+        with pytest.raises(
+            ValueError,
+            match=r"^Invalid record batch length: -1$",
+        ):
+            read_batch(buffer.getvalue(), 0)
+
+    def test_raises_buffer_underflow_for_truncated_batch(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        write_raw_batch(buffer, record_count=0, records_data=b"")
+
+        with pytest.raises(BufferUnderflow, match=r"^Buffer is exhausted$"):
+            read_batch(buffer.getvalue()[:-1], 0)
