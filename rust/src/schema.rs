@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use pyo3::BoundObject;
-use pyo3::exceptions::{PyKeyError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyString, PyTuple, PyType};
 
@@ -348,12 +348,19 @@ pub(crate) fn parse_entity(
     for _ in 0..num_tagged {
         let (field_tag, t1) = readers::internal_read_unsigned_varint(slice_from(data, cursor))?;
         cursor += t1;
-        let (_, t2) = readers::internal_read_unsigned_varint(slice_from(data, cursor))?;
+        let (field_size, t2) = readers::internal_read_unsigned_varint(slice_from(data, cursor))?;
         cursor += t2;
-        let key = u64::from(field_tag);
-        let (idx, field_schema) = schema.tagged_field_schemas.get(&key).ok_or_else(|| {
-            PyKeyError::new_err(format!("Unknown tagged field tag: {}", field_tag))
-        })?;
+        // Kafka adds tagged fields to existing API versions, and skips the ones it
+        // doesn't know.
+        let Some((idx, field_schema)) = schema.tagged_field_schemas.get(&u64::from(field_tag))
+        else {
+            let field_size = field_size as usize;
+            if slice_from(data, cursor).len() < field_size {
+                return readers::error_buffer_exhausted();
+            }
+            cursor += field_size;
+            continue;
+        };
         let (val, sz) = read_field(py, field_schema, data, cursor)?;
         tagged_vals[*idx] = Some(val);
         cursor += sz;
