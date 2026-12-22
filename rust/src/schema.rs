@@ -241,6 +241,15 @@ fn read_primitive(
     Ok((value.unbind(), size))
 }
 
+fn array_tuple(py: Python<'_>, items: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+    let tuple = PyTuple::new(py, items)?.into_any();
+    // The items are entities, which are untracked, or primitive values. Those hold no
+    // references, except UUIDs, which are immutable, and ErrorCode members, which
+    // their class keeps reachable, such that no cycle through one is ever garbage.
+    instance::untrack(&tuple);
+    Ok(tuple.unbind())
+}
+
 /// Read the field described by `schema` from `data` starting at byte offset `cursor`.
 /// Returns `(value, bytes_consumed)`.  `data` is the full input slice acquired once at the
 /// call-site entry point; `cursor` is an absolute position within it.
@@ -265,8 +274,7 @@ pub(crate) fn read_field(
                 items.push(item);
                 pos += sz;
             }
-            let tuple = PyTuple::new(py, items)?;
-            Ok((tuple.into_any().into(), pos))
+            Ok((array_tuple(py, items)?, pos))
         }
         FieldSchema::LegacyArray(inner) => {
             let (length_i32, mut pos) = internal_read_int32(slice_from(data, cursor))?;
@@ -283,8 +291,7 @@ pub(crate) fn read_field(
                 items.push(item);
                 pos += sz;
             }
-            let tuple = PyTuple::new(py, items)?;
-            Ok((tuple.into_any().into(), pos))
+            Ok((array_tuple(py, items)?, pos))
         }
     }
 }
@@ -316,6 +323,9 @@ pub(crate) fn parse_entity(
     // member_descriptor slots that __init__ would have written, without the
     // overhead of dict creation, dict lookup, and Python function dispatch.
     let obj = instance::allocate(schema.entity_type.bind(py))?;
+    // entity_reader requires frozen dataclasses without a __dict__, which nothing but
+    // object.__setattr__ can put in a reference cycle.
+    instance::untrack(&obj);
 
     for (py_name, field_schema) in &schema.field_schemas {
         let (val, sz) = read_field(py, field_schema, data, cursor)?;

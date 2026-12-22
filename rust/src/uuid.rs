@@ -31,6 +31,8 @@ fn uuid_class(py: Python<'_>) -> PyResult<&UuidClass> {
 pub(crate) fn uuid_from_bytes(py: Python<'_>, bytes: &[u8; 16]) -> PyResult<Py<PyAny>> {
     let uuid_class = uuid_class(py)?;
     let uuid = instance::allocate(uuid_class.class.bind(py))?;
+    // Like a frozen dataclass without a __dict__, a UUID raises on attribute writes.
+    instance::untrack(&uuid);
     let int = u128::from_be_bytes(*bytes).into_pyobject(py)?;
     instance::set_slot(&uuid, intern!(py, "int"), int.as_any())?;
     instance::set_slot(
@@ -57,11 +59,12 @@ mod tests {
 
     fn assert_eq_uuid_from_bytes(py: Python<'_>, parsed: &Bound<'_, PyAny>, bytes: [u8; 16]) {
         let code = CString::new(
-            "import uuid\n\
+            "import gc, uuid\n\
              expected = uuid.UUID(bytes=wire_bytes)\n\
              assert type(parsed) is uuid.UUID\n\
              assert parsed == expected\n\
-             assert parsed.is_safe is expected.is_safe\n",
+             assert parsed.is_safe is expected.is_safe\n\
+             assert not gc.is_tracked(parsed)\n",
         )
         .expect("test code should not contain nul bytes");
         let locals = PyDict::new(py);

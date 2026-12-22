@@ -18,6 +18,22 @@ pub(crate) fn allocate<'py>(class: &Bound<'py, PyType>) -> PyResult<Bound<'py, P
     }
 }
 
+/// Stop the cycle collector from scanning `object`. The collector would never free a
+/// reference cycle through `object`, so `object` must not be able to become part of
+/// one.
+pub(crate) fn untrack(object: &Bound<'_, PyAny>) {
+    let object = object.as_ptr();
+    // SAFETY: PyO3 has no API for this. Both calls need the GIL, which holding a
+    // Bound proves. PyObject_GC_UnTrack also needs an object whose class supports
+    // garbage collection, which PyObject_IS_GC checks, and does nothing for one
+    // that's already untracked.
+    unsafe {
+        if ffi::PyObject_IS_GC(object) != 0 {
+            ffi::PyObject_GC_UnTrack(object.cast());
+        }
+    }
+}
+
 /// Write the slot `name` of `object` as `object.__setattr__` does, bypassing the
 /// class's own `__setattr__`, which raises for a frozen dataclass.
 pub(crate) fn set_slot(

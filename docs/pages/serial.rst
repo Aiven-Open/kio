@@ -13,6 +13,14 @@ Serial
       instead of raising.
    :rtype: Reader[Entity | None]
 
+   ``entity_type`` and the entity classes nested in it must be frozen dataclasses
+   without a ``__dict__``, as all of kio's schema classes are. The garbage collector
+   doesn't track the entities the reader returns, nor the UUIDs and arrays inside
+   them, so it never scans them looking for reference cycles. Nothing but
+   :func:`object.__setattr__` can put a frozen entity in a reference cycle, while an
+   entity of a mutable class could end up in one that the garbage collector would
+   never free.
+
 .. autofunction:: kio.serial.entity_writer
 
 Readers
