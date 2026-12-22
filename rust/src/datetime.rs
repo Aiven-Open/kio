@@ -6,6 +6,7 @@ use pyo3::types::{PyDateTime, PyDelta, PyTzInfo};
 
 const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
 const MICROSECONDS_PER_DAY: i64 = 86_400 * MICROSECONDS_PER_SECOND;
+const MILLISECONDS_PER_DAY: i64 = 86_400_000;
 
 fn timedelta_component_i32(value: i64, component: &str) -> PyResult<i32> {
     i32::try_from(value)
@@ -30,17 +31,55 @@ pub(crate) fn timedelta_from_milliseconds(
         .unbind())
 }
 
+/// Returns the year, month and day of the proleptic Gregorian date `days` after
+/// 1970-01-01, by Howard Hinnant's `civil_from_days`:
+/// <https://howardhinnant.github.io/date_algorithms.html#civil_from_days>
+fn civil_from_days(days: i64) -> (i64, u8, u8) {
+    // Count from 0000-03-01, such that leap days fall at the end of a year, and
+    // split into 400-year eras of 146,097 days.
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let leap_days = day_of_era / 1_460 - day_of_era / 36_524 + day_of_era / 146_096;
+    let year_of_era = (day_of_era - leap_days) / 365;
+    let days_before_year = 365 * year_of_era + year_of_era / 4 - year_of_era / 100;
+    let day_of_year = day_of_era - days_before_year;
+    // Months are numbered from March, as 0, to February, as 11.
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = era * 400 + year_of_era + i64::from(month <= 2);
+    (year, month as u8, day as u8)
+}
+
 pub(crate) fn datetime_from_timestamp_milliseconds(
     py: Python<'_>,
     timestamp_ms: i64,
 ) -> PyResult<Py<PyAny>> {
-    let timestamp_seconds = (timestamp_ms as f64) / 1000.0;
+    let days = timestamp_ms.div_euclid(MILLISECONDS_PER_DAY);
+    let (year, month, day) = civil_from_days(days);
+    let year = i32::try_from(year)
+        .map_err(|_| PyValueError::new_err(format!("year {year} is out of range")))?;
+    let millisecond_of_day = timestamp_ms.rem_euclid(MILLISECONDS_PER_DAY);
+    let second_of_day = millisecond_of_day / 1_000;
     let utc = PyTzInfo::utc(py)?;
-    Ok(
-        PyDateTime::from_timestamp(py, timestamp_seconds, Some(&utc))?
-            .into_any()
-            .unbind(),
-    )
+    Ok(PyDateTime::new(
+        py,
+        year,
+        month,
+        day,
+        (second_of_day / 3_600) as u8,
+        (second_of_day / 60 % 60) as u8,
+        (second_of_day % 60) as u8,
+        (millisecond_of_day % 1_000 * 1_000) as u32,
+        Some(&utc),
+    )?
+    .into_any()
+    .unbind())
 }
 
 #[cfg(test)]
@@ -75,14 +114,16 @@ mod tests {
     ) {
         let code = CString::new(format!(
             "import datetime; \
-             assert dt == datetime.datetime.fromtimestamp({} / 1000, datetime.UTC)",
-            timestamp_ms
+             epoch = datetime.datetime.fromtimestamp(0, datetime.UTC); \
+             expected = epoch + datetime.timedelta(milliseconds={timestamp_ms}); \
+             assert dt == expected, (dt, expected); \
+             assert dt.tzinfo is datetime.UTC",
         ))
         .expect("test code should not contain nul bytes");
         let locals = PyDict::new(py);
         locals.set_item("dt", dt).expect("locals setup");
         py.run(code.as_c_str(), None, Some(&locals))
-            .expect("datetime should match Python fromtimestamp");
+            .expect("datetime should match the epoch plus a timedelta");
     }
 
     #[test]
@@ -119,11 +160,46 @@ mod tests {
     #[test]
     fn datetime_from_timestamp_milliseconds_matches_python() {
         with_python(|py| {
-            for timestamp_ms in [0, 1, 1_500, 1_672_531_200_000] {
+            for timestamp_ms in [
+                0,
+                1,
+                -1,
+                999,
+                1_500,
+                86_399_999,
+                86_400_000,
+                // 2000-02-29, 2000-03-01 and 2100-03-01.
+                951_782_400_000,
+                951_868_800_000,
+                4_107_542_400_000,
+                1_672_531_200_000,
+                // Past 2^33 seconds, a float of seconds misses some milliseconds.
+                8_796_093_022_207,
+                // 0001-01-01 00:00:00.000 and 9999-12-31 23:59:59.999.
+                -62_135_596_800_000,
+                253_402_300_799_999,
+            ] {
                 let dt = datetime_from_timestamp_milliseconds(py, timestamp_ms)
                     .expect("datetime construction should succeed");
                 let dt = dt.bind(py);
                 assert_eq_datetime_from_timestamp_milliseconds(py, &dt, timestamp_ms);
+            }
+        });
+    }
+
+    #[test]
+    fn datetime_from_timestamp_milliseconds_rejects_out_of_range() {
+        with_python(|py| {
+            for timestamp_ms in [
+                // A millisecond before 0001-01-01 and after 9999-12-31 23:59:59.999.
+                -62_135_596_800_001,
+                253_402_300_800_000,
+                i64::MIN,
+                i64::MAX,
+            ] {
+                let err = datetime_from_timestamp_milliseconds(py, timestamp_ms)
+                    .expect_err("timestamps outside datetime's range should fail");
+                assert!(err.is_instance_of::<PyValueError>(py));
             }
         });
     }
