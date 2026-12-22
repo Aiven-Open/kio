@@ -163,8 +163,8 @@ pub fn read_uint64(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResul
 // See description and Kafka implementation.
 // https://developers.google.com/protocol-buffers/docs/encoding?csw=1#varints
 // https://github.com/apache/kafka/blob/ef96ac07f565a73e35c5b0f4c56c8e87cfbaaf59/clients/src/main/java/org/apache/kafka/common/utils/ByteUtils.java#L262
-pub(crate) fn internal_read_unsigned_varint(bytes: &[u8]) -> SizedResult<usize> {
-    let mut result: usize = 0;
+pub(crate) fn internal_read_unsigned_varint(bytes: &[u8]) -> SizedResult<u32> {
+    let mut result: u64 = 0;
     let mut byte_count = 0;
     let mut shift: u8 = 0;
 
@@ -179,7 +179,7 @@ pub(crate) fn internal_read_unsigned_varint(bytes: &[u8]) -> SizedResult<usize> 
             byte_count += 1;
             // Add 7 least significant bits to the result.
             let seven_bit_chunk = byte & 0b01111111;
-            result |= usize::from(seven_bit_chunk) << shift;
+            result |= u64::from(seven_bit_chunk) << shift;
             // Increase shift by 7 on each iteration.
             shift += 7;
             // If the most significant bit is 1, continue. Otherwise, stop.
@@ -191,11 +191,16 @@ pub(crate) fn internal_read_unsigned_varint(bytes: &[u8]) -> SizedResult<usize> 
         }
     }
 
-    Ok((result, byte_count))
+    match u32::try_from(result) {
+        Ok(value) => Ok((value, byte_count)),
+        Err(_) => Err(kio_errors::OutOfBoundValue::new_err(
+            "Varint exceeds the range of a 32-bit unsigned integer",
+        )),
+    }
 }
 
 #[pyfunction]
-pub fn read_unsigned_varint(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<usize> {
+pub fn read_unsigned_varint(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<u32> {
     internal_read_unsigned_varint(data_from_input(py, buffered, offset)?)
 }
 
@@ -245,7 +250,7 @@ pub(crate) fn zigzag_decode(encoded: u64) -> i64 {
 #[pyfunction]
 pub fn read_signed_varint(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<i64> {
     let (enc, size) = internal_read_unsigned_varint(data_from_input(py, buffered, offset)?)?;
-    Ok((zigzag_decode(enc as u64), size))
+    Ok((zigzag_decode(u64::from(enc)), size))
 }
 
 #[pyfunction]
@@ -275,7 +280,7 @@ pub(crate) fn internal_read_compact_string_as_bytes(bytes: &[u8]) -> SizedResult
         )),
         Ok((length, byte_offset)) => {
             // String length is encoded with an offset of 1, to allow encoding null as 0.
-            let byte_end = byte_offset + length - 1;
+            let byte_end = byte_offset + length as usize - 1;
             if bytes.len() < byte_end {
                 return error_buffer_exhausted();
             }
@@ -302,7 +307,7 @@ pub(crate) fn internal_read_compact_string_as_bytes_nullable(
         Ok((0, offset)) => Ok((None, offset)),
         Ok((length, byte_offset)) => {
             // String length is encoded with an offset of 1, to allow encoding null as 0.
-            let byte_end = byte_offset + length - 1;
+            let byte_end = byte_offset + length as usize - 1;
             if bytes.len() < byte_end {
                 return error_buffer_exhausted();
             }
@@ -346,7 +351,7 @@ pub(crate) fn internal_read_compact_string(bytes: &[u8]) -> SizedResult<&str> {
         Ok((0, _)) => Err(kio_errors::UnexpectedNull::new_err(
             "Unexpectedly read null where compact string/bytes was expected",
         )),
-        Ok((length, byte_offset)) => internal_slice_as_string(bytes, byte_offset, length),
+        Ok((length, byte_offset)) => internal_slice_as_string(bytes, byte_offset, length as usize),
         Err(error) => Err(error),
     }
 }
@@ -364,7 +369,8 @@ pub(crate) fn internal_read_compact_string_nullable(bytes: &[u8]) -> SizedResult
     match internal_read_unsigned_varint(bytes) {
         Ok((0, offset)) => Ok((None, offset)),
         Ok((length, byte_offset)) => {
-            let (decoded, end_offset) = internal_slice_as_string(bytes, byte_offset, length)?;
+            let (decoded, end_offset) =
+                internal_slice_as_string(bytes, byte_offset, length as usize)?;
             Ok((Some(decoded), end_offset))
         }
         Err(error) => Err(error),
@@ -507,7 +513,7 @@ pub(crate) fn internal_read_compact_array_length(bytes: &[u8]) -> SizedResult<Op
     match internal_read_unsigned_varint(bytes) {
         Ok((0, offset)) => Ok((None, offset)),
         // Kafka uses the array size plus 1.
-        Ok((value, offset)) => Ok((Some(value - 1), offset)),
+        Ok((value, offset)) => Ok((Some(value as usize - 1), offset)),
         Err(error) => Err(error),
     }
 }

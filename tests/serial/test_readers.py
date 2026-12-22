@@ -290,6 +290,7 @@ class TestReadUnsignedVarint(BufferUnderflowContract):
             (b"\xb9`", 12345),
             (b"\xb1\xa8\x03", 54321),
             (b"\xff\xff\xff\xff\x07", 2**31 - 1),
+            (b"\xff\xff\xff\xff\x0f", 2**32 - 1),
         ],
     )
     def test_can_read_known_value(
@@ -302,6 +303,22 @@ class TestReadUnsignedVarint(BufferUnderflowContract):
         result, size = self.read(buffer)
         assert result == expected
         assert size == len(byte_value)
+
+    @pytest.mark.parametrize(
+        "byte_value",
+        [
+            b"\x80\x80\x80\x80\x10",  # 2**32
+            b"\xff\xff\xff\xff\x7f",  # 2**35 - 1
+        ],
+    )
+    def test_raises_out_of_bound_value_for_value_exceeding_32_bits(
+        self,
+        buffer: io.BytesIO,
+        byte_value: bytes,
+    ) -> None:
+        buffer.write(byte_value)
+        with pytest.raises(OutOfBoundValue, match=r"^Varint exceeds"):
+            self.read(buffer)
 
 
 class TestReadFloat64(BufferUnderflowContract):
@@ -572,6 +589,10 @@ class TestReadCompactArrayLength:
 
     def test_returns_value_offset_by_one(self) -> None:
         assert read_compact_array_length(b"\x01", 0) == (0, 1)
+
+    def test_raises_out_of_bound_value_for_length_exceeding_32_bits(self) -> None:
+        with pytest.raises(OutOfBoundValue):
+            read_compact_array_length(b"\x80\x80\x80\x80\x10", 0)
 
 
 class TestReadUUID(BufferUnderflowContract):

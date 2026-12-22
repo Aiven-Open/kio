@@ -350,7 +350,7 @@ pub(crate) fn parse_entity(
         cursor += t1;
         let (_, t2) = readers::internal_read_unsigned_varint(slice_from(data, cursor))?;
         cursor += t2;
-        let key = field_tag as u64;
+        let key = u64::from(field_tag);
         let (idx, field_schema) = schema.tagged_field_schemas.get(&key).ok_or_else(|| {
             PyKeyError::new_err(format!("Unknown tagged field tag: {}", field_tag))
         })?;
