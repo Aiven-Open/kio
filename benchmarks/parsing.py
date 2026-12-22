@@ -4,6 +4,8 @@ Parse micro-benchmarks for the native extension.
 ``roundtrip`` uses a large flexible ``MetadataResponse`` (integer-heavy).
 ``produce_response`` uses ``ProduceResponse`` with the same topic/partition
 scale but a ``datetime_i64`` field on every partition (datetime-heavy).
+``record_batch`` reads record batches of 1,000 records, each with a key, a
+value and two headers.
 
 Reproduce and compare branches (after rebuilding the extension, e.g.
 ``maturin develop --release``)::
@@ -24,6 +26,11 @@ import uuid
 
 from copy import replace
 
+from kio.records.readers import read_batch
+from kio.records.schema import NewRecordBatch
+from kio.records.schema import Record
+from kio.records.schema import RecordHeader
+from kio.records.writers import write_new_batch
 from kio.schema.errors import ErrorCode
 from kio.schema.metadata.v12 import MetadataResponse
 from kio.schema.metadata.v12.response import MetadataResponseBroker
@@ -37,6 +44,9 @@ from kio.schema.types import TopicName
 from kio.serial import entity_reader
 from kio.serial import entity_writer
 from kio.serial.readers import tz_aware_from_i64
+from kio.static.primitive import TZAwareMicros
+from kio.static.primitive import i8
+from kio.static.primitive import i16
 from kio.static.primitive import i32
 from kio.static.primitive import i32Timedelta
 from kio.static.primitive import i64
@@ -194,6 +204,42 @@ with io.BytesIO() as produce_buffer:
     produce_buffer = produce_buffer.getvalue()
 
 
+record_batch_count = 10
+first_record_timestamp = datetime.datetime(
+    2026, 1, 1, 12, 0, 0, 123000, tzinfo=datetime.UTC
+)
+
+with io.BytesIO() as record_batch_buffer:
+    for batch_index in range(record_batch_count):
+        write_new_batch(
+            record_batch_buffer,
+            NewRecordBatch(
+                producer_id=i64(-1),
+                producer_epoch=i16(-1),
+                base_sequence=i32(-1),
+                attributes=i16(0),
+                records=tuple(
+                    Record(
+                        attributes=i8(0),
+                        timestamp=TZAwareMicros.parse(
+                            first_record_timestamp
+                            + datetime.timedelta(milliseconds=record_index)
+                        ),
+                        offset=i64(batch_index * 1_000 + record_index),
+                        key=f"key-{record_index}".encode(),
+                        value=bytes(100),
+                        headers=(
+                            RecordHeader(key=b"trace-id", value=bytes(16)),
+                            RecordHeader(key=b"content-type", value=b"json"),
+                        ),
+                    )
+                    for record_index in range(1_000)
+                ),
+            ),
+        )
+    record_batch_buffer = record_batch_buffer.getvalue()
+
+
 def perform_parsing(
     loops: int,
 ) -> float:
@@ -262,6 +308,21 @@ def perform_produce_response_parsing(loops: int) -> float:
     return accumulated
 
 
+def perform_record_batch_parsing(loops: int) -> float:
+    accumulated = 0.0
+
+    for _ in range(loops):
+        offset = 0
+        t0 = pyperf.perf_counter()
+        for _ in range(record_batch_count):
+            _, size = read_batch(record_batch_buffer, offset)
+            offset += size
+        accumulated += pyperf.perf_counter() - t0
+        assert offset == len(record_batch_buffer), "buffer not exhausted after read"
+
+    return accumulated
+
+
 if __name__ == "__main__":
     import pyperf
 
@@ -271,4 +332,9 @@ if __name__ == "__main__":
         "produce_response",
         perform_produce_response_parsing,
         inner_loops=10000,
+    )
+    runner.bench_time_func(
+        "record_batch",
+        perform_record_batch_parsing,
+        inner_loops=record_batch_count,
     )
