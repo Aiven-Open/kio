@@ -611,6 +611,11 @@ class TestCompactArrayReader:
         assert result == (32,)
         assert size == 2
 
+    def test_raises_buffer_underflow_for_length_exceeding_buffer(self) -> None:
+        reader = compact_array_reader(read_int8)
+        with pytest.raises(BufferUnderflow, match=r"^Array length 2 exceeds"):
+            reader(b"\x03\x20", 0)
+
     def test_can_read_entity_array(self) -> None:
         @dataclass
         class A:
@@ -654,6 +659,11 @@ class TestLegacyArrayReader:
         result, size = reader(b"\x00\x00\x00\x01\x20", 0)
         assert result == (32,)
         assert size == 5
+
+    def test_raises_buffer_underflow_for_length_exceeding_buffer(self) -> None:
+        reader = legacy_array_reader(read_int8)
+        with pytest.raises(BufferUnderflow, match=r"^Array length 2 exceeds"):
+            reader(b"\x00\x00\x00\x02\x20", 0)
 
     def test_can_read_entity_array(self) -> None:
         @dataclass

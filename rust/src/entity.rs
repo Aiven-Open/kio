@@ -35,6 +35,7 @@ impl CompactArrayReader {
         let Some(length) = length_opt else {
             return Ok((py.None().into_pyobject(py)?.into_any().into(), length_size));
         };
+        let length = crate::readers::bound_array_length(length, &slice[length_size..])?;
         let mut pos = length_size;
         let mut items = Vec::with_capacity(length);
         for _ in 0..length {
@@ -82,7 +83,8 @@ impl LegacyArrayReader {
                 "negative array length",
             ));
         }
-        let length = length_i32 as usize;
+        let length =
+            crate::readers::bound_array_length(length_i32 as usize, &slice[length_size..])?;
         let mut pos = length_size;
         let mut items = Vec::with_capacity(length);
         for _ in 0..length {

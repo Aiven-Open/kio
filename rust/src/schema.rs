@@ -16,8 +16,9 @@ use pyo3::types::{PyString, PyTuple, PyType};
 
 use crate::py_imports;
 use crate::readers::{
-    self, instantiate_timedelta, instantiate_uuid, internal_nullable_read_legacy_string,
-    internal_read_boolean, internal_read_compact_array_length, internal_read_compact_string,
+    self, bound_array_length, instantiate_timedelta, instantiate_uuid,
+    internal_nullable_read_legacy_string, internal_read_boolean,
+    internal_read_compact_array_length, internal_read_compact_string,
     internal_read_compact_string_as_bytes_nullable, internal_read_compact_string_nullable,
     internal_read_datetime_i64, internal_read_error_code, internal_read_float64,
     internal_read_int8, internal_read_int16, internal_read_int32, internal_read_int64,
@@ -246,11 +247,12 @@ pub(crate) fn read_field(
         FieldSchema::Entity { schema } => parse_entity(py, schema, data, cursor),
         FieldSchema::CompactArray(inner) => {
             let (len_opt, mut pos) = internal_read_compact_array_length(slice_from(data, cursor))?;
-            let Some(n) = len_opt else {
+            let Some(length) = len_opt else {
                 return Ok((py.None().into_pyobject(py)?.into_any().into(), pos));
             };
-            let mut items = Vec::with_capacity(n);
-            for _ in 0..n {
+            let length = bound_array_length(length, slice_from(data, cursor + pos))?;
+            let mut items = Vec::with_capacity(length);
+            for _ in 0..length {
                 let (item, sz) = read_field(py, inner, data, cursor + pos)?;
                 items.push(item);
                 pos += sz;
@@ -266,9 +268,9 @@ pub(crate) fn read_field(
             if length_i32 < 0 {
                 return Err(PyValueError::new_err("negative array length"));
             }
-            let n = length_i32 as usize;
-            let mut items = Vec::with_capacity(n);
-            for _ in 0..n {
+            let length = bound_array_length(length_i32 as usize, slice_from(data, cursor + pos))?;
+            let mut items = Vec::with_capacity(length);
+            for _ in 0..length {
                 let (item, sz) = read_field(py, inner, data, cursor + pos)?;
                 items.push(item);
                 pos += sz;

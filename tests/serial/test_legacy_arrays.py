@@ -9,6 +9,7 @@ import pytest
 
 from kio.serial import entity_reader
 from kio.serial import entity_writer
+from kio.serial.errors import BufferUnderflow
 from kio.serial.errors import OutOfBoundValue
 from kio.serial.readers import read_int32
 from kio.serial.readers import read_legacy_array_length
@@ -100,6 +101,15 @@ def test_can_parse_legacy_primitive_array(buffer: io.BytesIO) -> None:
     instance = exhaust(entity_reader(Flat), buffer.getvalue())
 
     assert instance == Flat(values=(u8(123), u8(0), u8(255)))
+
+
+def test_raises_buffer_underflow_for_array_length_exceeding_buffer(
+    buffer: io.BytesIO,
+) -> None:
+    write_legacy_array_length(buffer, i32(2**31 - 1))
+
+    with pytest.raises(BufferUnderflow, match=r"^Array length 2147483647 exceeds"):
+        entity_reader(Flat)(buffer.getvalue(), 0)
 
 
 def test_can_serialize_legacy_primitive_array(buffer: io.BytesIO) -> None:

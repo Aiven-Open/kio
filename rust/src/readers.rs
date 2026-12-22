@@ -521,6 +521,19 @@ pub fn read_compact_array_length(
     internal_read_compact_array_length(data_from_input(py, buffered, offset)?)
 }
 
+/// Reject array lengths that exceed the remaining bytes, as Kafka does. Array readers
+/// size their allocation by the length before reading any elements, so this bounds it
+/// by the size of the input.
+pub(crate) fn bound_array_length(length: usize, remaining: &[u8]) -> PyResult<usize> {
+    if length > remaining.len() {
+        return Err(kio_errors::BufferUnderflow::new_err(format!(
+            "Array length {length} exceeds the {} remaining bytes",
+            remaining.len(),
+        )));
+    }
+    Ok(length)
+}
+
 const UUID_BYTE_SIZE: usize = 16;
 
 pub(crate) fn internal_read_uuid(bytes: &[u8]) -> PyResult<Option<&[u8]>> {
