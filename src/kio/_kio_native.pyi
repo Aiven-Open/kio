@@ -6,6 +6,9 @@ from uuid import UUID
 
 from typing_extensions import Buffer
 
+from kio.records.schema import Record
+from kio.records.schema import RecordBatch
+from kio.records.schema import RecordHeader
 from kio.schema.errors import ErrorCode
 from kio.serial.readers import Reader
 from kio.serial.readers import SizedResult
@@ -181,6 +184,18 @@ def read_signed_varlong(
     /,
 ) -> SizedResult[svarlong]: ...
 def tz_aware_from_i64(timestamp_ms: i64) -> TZAware: ...
+def read_signed_compact_string_as_bytes_nullable(
+    buffer: Buffer,
+    offset: int,
+) -> SizedResult[bytes | None]: ...
+def read_header(buffer: Buffer, offset: int) -> SizedResult[RecordHeader]: ...
+def read_record(
+    buffer: Buffer,
+    base_timestamp: i64,
+    base_offset: i64,
+    offset: int,
+) -> SizedResult[Record]: ...
+def read_batch(buffer: Buffer, offset: int) -> SizedResult[RecordBatch]: ...
 def compact_array_reader(item_reader: Reader[_T]) -> Reader[tuple[_T, ...] | None]: ...
 def legacy_array_reader(item_reader: Reader[_T]) -> Reader[tuple[_T, ...] | None]: ...
 @overload

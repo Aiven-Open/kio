@@ -1,4 +1,5 @@
 import datetime
+import gc
 import tracemalloc
 
 from io import BytesIO
@@ -188,6 +189,31 @@ class TestReadRecord:
         ):
             read_record(buffer.getvalue(), i64(0), i64(0), 0)
 
+    def test_raises_out_of_bound_value_for_offset_past_i64(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        # record length
+        write_signed_varint(buffer, 6)
+        # attributes
+        write_int8(buffer, i8(0))
+        # timestamp delta
+        write_signed_varlong(buffer, 0)
+        # offset delta
+        write_signed_varint(buffer, 1)
+        # key
+        write_signed_varint(buffer, -1)
+        # value
+        write_signed_varint(buffer, -1)
+        # header count
+        write_signed_varint(buffer, 0)
+
+        with pytest.raises(
+            OutOfBoundValue,
+            match=r"^Record offset exceeds the range of a 64-bit signed integer$",
+        ):
+            read_record(buffer.getvalue(), i64(0), i64(i64.__high__), 0)
+
 
 def write_raw_batch(
     buffer: BytesIO,
@@ -331,6 +357,17 @@ class TestReadBatch:
         (header,) = record.headers
         assert header.key == b"hkey"
         assert header.value == b"hval"
+
+    def test_leaves_batch_untracked(self) -> None:
+        batch, _ = read_batch(b"".join(record_batch_data_v2), 71 + 76 + 71)
+
+        (record,) = batch.records
+        (header,) = record.headers
+        assert not gc.is_tracked(batch)
+        assert not gc.is_tracked(batch.records)
+        assert not gc.is_tracked(record)
+        assert not gc.is_tracked(record.headers)
+        assert not gc.is_tracked(header)
 
     def test_raises_value_error_for_unrecognized_magic_byte(
         self,
