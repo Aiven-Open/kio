@@ -138,6 +138,8 @@ def read_batch(buffer: Buffer, offset: int) -> SizedResult[RecordBatch]:
         raise ValueError("Checksum mismatch when reading record batch")
 
     attributes, offset = _read_add_size(buffer, offset, read_int16)
+    if attributes & RecordBatch.compression_codec_mask:
+        raise ValueError("Compressed record batches are not supported")
     last_offset_delta, offset = _read_add_size(buffer, offset, read_int32)
     base_timestamp, offset = _read_add_size(buffer, offset, read_int64)
     max_timestamp, offset = _read_add_size(buffer, offset, read_int64)

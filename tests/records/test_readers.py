@@ -11,8 +11,11 @@ from kio.records.readers import read_batch
 from kio.records.readers import read_header
 from kio.records.readers import read_record
 from kio.records.readers import read_signed_compact_string_as_bytes_nullable
+from kio.records.schema import NewRecordBatch
+from kio.records.schema import Record
 from kio.records.schema import RecordBatch
 from kio.records.schema import RecordHeader
+from kio.records.writers import write_new_batch
 from kio.serial.errors import BufferUnderflow
 from kio.serial.writers import write_int8
 from kio.serial.writers import write_int16
@@ -21,6 +24,7 @@ from kio.serial.writers import write_int64
 from kio.serial.writers import write_signed_varint
 from kio.serial.writers import write_signed_varlong
 from kio.serial.writers import write_uint32
+from kio.static.primitive import TZAwareMicros
 from kio.static.primitive import i8
 from kio.static.primitive import i16
 from kio.static.primitive import i32
@@ -271,6 +275,40 @@ class TestReadBatch:
         with pytest.raises(
             ValueError,
             match=r"^Checksum mismatch when reading record batch$",
+        ):
+            read_batch(buffer.getvalue(), 0)
+
+    @pytest.mark.parametrize("codec", range(1, 5))
+    def test_raises_value_error_for_compressed_batch(
+        self,
+        buffer: BytesIO,
+        codec: int,
+    ) -> None:
+        write_new_batch(
+            buffer,
+            NewRecordBatch(
+                producer_id=i64(-1),
+                producer_epoch=i16(-1),
+                base_sequence=i32(-1),
+                attributes=i16(codec),
+                records=(
+                    Record(
+                        attributes=i8(0),
+                        timestamp=TZAwareMicros.parse(
+                            datetime.datetime(2017, 8, 20, tzinfo=datetime.UTC)
+                        ),
+                        offset=i64(0),
+                        key=None,
+                        value=b"123",
+                        headers=(),
+                    ),
+                ),
+            ),
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=r"^Compressed record batches are not supported$",
         ):
             read_batch(buffer.getvalue(), 0)
 

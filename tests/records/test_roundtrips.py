@@ -2,13 +2,16 @@ import io
 
 from hypothesis import given
 from hypothesis.strategies import builds
+from hypothesis.strategies import from_type
 from hypothesis.strategies import integers
 from hypothesis.strategies import lists
 
 from kio.records.readers import read_batch
 from kio.records.schema import NewRecordBatch
 from kio.records.schema import Record
+from kio.records.schema import RecordBatch
 from kio.records.writers import write_new_batch
+from kio.static.primitive import i16
 from kio.static.primitive import i32
 
 
@@ -26,6 +29,9 @@ from kio.static.primitive import i32
             ),
             min_size=1,
         ).map(tuple),
+        attributes=from_type(i16).map(
+            lambda attributes: i16(attributes & ~RecordBatch.compression_codec_mask)
+        ),
     )
 )
 def test_roundtrip_new_record_batch(new_record_batch: NewRecordBatch) -> None:
