@@ -678,6 +678,18 @@ class TestCompactArrayReader:
         with pytest.raises(BufferUnderflow, match=r"^Array length 2 exceeds"):
             reader(b"\x03\x20", 0)
 
+    def test_holds_buffer_export_while_reading_items(self) -> None:
+        view = memoryview(b"\x02\x20")
+
+        def read_item(buffer: Buffer, offset: int) -> SizedResult[i8]:
+            with pytest.raises(BufferError):
+                view.release()
+            return read_int8(buffer, offset)
+
+        result, size = compact_array_reader(read_item)(view, 0)
+        assert result == (32,)
+        assert size == 2
+
     def test_can_read_entity_array(self) -> None:
         @dataclass
         class A:
@@ -726,6 +738,18 @@ class TestLegacyArrayReader:
         reader = legacy_array_reader(read_int8)
         with pytest.raises(BufferUnderflow, match=r"^Array length 2 exceeds"):
             reader(b"\x00\x00\x00\x02\x20", 0)
+
+    def test_holds_buffer_export_while_reading_items(self) -> None:
+        view = memoryview(b"\x00\x00\x00\x01\x20")
+
+        def read_item(buffer: Buffer, offset: int) -> SizedResult[i8]:
+            with pytest.raises(BufferError):
+                view.release()
+            return read_int8(buffer, offset)
+
+        result, size = legacy_array_reader(read_item)(view, 0)
+        assert result == (32,)
+        assert size == 5
 
     def test_can_read_entity_array(self) -> None:
         @dataclass

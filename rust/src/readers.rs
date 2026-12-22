@@ -2,6 +2,7 @@ use pyo3::Python;
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyString};
 use std::cmp::Ordering;
 
 use crate::datetime::{datetime_from_timestamp_milliseconds, timedelta_from_milliseconds};
@@ -20,33 +21,49 @@ pub(crate) fn error_buffer_exhausted<T>() -> PyResult<T> {
     Err(kio_errors::BufferUnderflow::new_err("Buffer is exhausted"))
 }
 
-pub(crate) fn data_from_input(
-    py: Python<'_>,
-    buffered: Py<PyAny>,
-    offset: usize,
-) -> PyResult<&[u8]> {
-    // https://github.com/PyO3/pyo3/issues/2824
-    let buffer = PyBuffer::<u8>::get(buffered.bind(py))?;
-    // Note: this requires passing read-only buffers from Python, so e.g.
-    // BytesIO().getbuffer() will not work. Requiring passing a read-only buffer will
-    // makes it safe to (eventually) release the GIL while parsing.
-    if !buffer.readonly() {
-        return Err(PyValueError::new_err(
-            "Received writable byte buffer where read-only was expected",
-        ));
+/// An input buffer that stays exported for as long as this value lives, which keeps
+/// the exporting object alive and stops it from being resized, closed or released.
+pub(crate) struct InputBuffer {
+    buffer: PyBuffer<u8>,
+}
+
+impl FromPyObject<'_, '_> for InputBuffer {
+    type Error = PyErr;
+
+    fn extract(buffered: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        // https://github.com/PyO3/pyo3/issues/2824
+        let buffer = PyBuffer::<u8>::get(&buffered)?;
+        // Note: this requires passing read-only buffers from Python, so e.g.
+        // BytesIO().getbuffer() will not work. A read-only view can still be backed by
+        // memory that other code writes to, such as a bytearray, so this alone doesn't
+        // make it safe to release the GIL while parsing.
+        if !buffer.readonly() {
+            return Err(PyValueError::new_err(
+                "Received writable byte buffer where read-only was expected",
+            ));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(PyValueError::new_err(
+                "Received non-contiguous byte buffer where contiguous was expected",
+            ));
+        }
+        Ok(Self { buffer })
     }
-    if !buffer.is_c_contiguous() {
-        return Err(PyValueError::new_err(
-            "Received non-contiguous byte buffer where contiguous was expected",
-        ));
+}
+
+impl InputBuffer {
+    /// The contents of the buffer from `offset` on.
+    pub(crate) fn at(&self, offset: usize) -> PyResult<&[u8]> {
+        let data_pointer = self.buffer.buf_ptr() as *const u8;
+        let data_size = self.buffer.item_count();
+        // SAFETY: the buffer is C-contiguous with data_size one-byte items, and stays
+        // exported until self is dropped, which the returned borrow rules out.
+        let data = unsafe { std::slice::from_raw_parts(data_pointer, data_size) };
+        let Some(data) = data.get(offset..) else {
+            return error_buffer_exhausted();
+        };
+        Ok(data)
     }
-    let data_size = buffer.item_count();
-    if data_size < offset {
-        return error_buffer_exhausted();
-    }
-    let data_pointer = buffer.buf_ptr() as *const u8;
-    let data = unsafe { std::slice::from_raw_parts(data_pointer, data_size) };
-    Ok(&data[offset..])
 }
 
 pub(crate) type SizedResult<T> = PyResult<(T, usize)>;
@@ -61,8 +78,8 @@ pub(crate) fn internal_read_boolean(bytes: &[u8]) -> SizedResult<bool> {
 }
 
 #[pyfunction]
-pub fn read_boolean(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<bool> {
-    internal_read_boolean(data_from_input(py, buffered, offset)?)
+pub fn read_boolean(buffered: InputBuffer, offset: usize) -> SizedResult<bool> {
+    internal_read_boolean(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_int8(bytes: &[u8]) -> SizedResult<i8> {
@@ -73,8 +90,8 @@ pub(crate) fn internal_read_int8(bytes: &[u8]) -> SizedResult<i8> {
 }
 
 #[pyfunction]
-pub fn read_int8(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<i8> {
-    internal_read_int8(data_from_input(py, buffered, offset)?)
+pub fn read_int8(buffered: InputBuffer, offset: usize) -> SizedResult<i8> {
+    internal_read_int8(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_int16(bytes: &[u8]) -> SizedResult<i16> {
@@ -85,8 +102,8 @@ pub(crate) fn internal_read_int16(bytes: &[u8]) -> SizedResult<i16> {
 }
 
 #[pyfunction]
-pub fn read_int16(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<i16> {
-    internal_read_int16(data_from_input(py, buffered, offset)?)
+pub fn read_int16(buffered: InputBuffer, offset: usize) -> SizedResult<i16> {
+    internal_read_int16(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_int32(bytes: &[u8]) -> SizedResult<i32> {
@@ -97,8 +114,8 @@ pub(crate) fn internal_read_int32(bytes: &[u8]) -> SizedResult<i32> {
 }
 
 #[pyfunction]
-pub fn read_int32(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<i32> {
-    internal_read_int32(data_from_input(py, buffered, offset)?)
+pub fn read_int32(buffered: InputBuffer, offset: usize) -> SizedResult<i32> {
+    internal_read_int32(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_int64(bytes: &[u8]) -> SizedResult<i64> {
@@ -111,8 +128,8 @@ pub(crate) fn internal_read_int64(bytes: &[u8]) -> SizedResult<i64> {
 }
 
 #[pyfunction]
-pub fn read_int64(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<i64> {
-    internal_read_int64(data_from_input(py, buffered, offset)?)
+pub fn read_int64(buffered: InputBuffer, offset: usize) -> SizedResult<i64> {
+    internal_read_int64(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_uint8(bytes: &[u8]) -> SizedResult<u8> {
@@ -123,8 +140,8 @@ pub(crate) fn internal_read_uint8(bytes: &[u8]) -> SizedResult<u8> {
 }
 
 #[pyfunction]
-pub fn read_uint8(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<u8> {
-    internal_read_uint8(data_from_input(py, buffered, offset)?)
+pub fn read_uint8(buffered: InputBuffer, offset: usize) -> SizedResult<u8> {
+    internal_read_uint8(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_uint16(bytes: &[u8]) -> SizedResult<u16> {
@@ -135,8 +152,8 @@ pub(crate) fn internal_read_uint16(bytes: &[u8]) -> SizedResult<u16> {
 }
 
 #[pyfunction]
-pub fn read_uint16(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<u16> {
-    internal_read_uint16(data_from_input(py, buffered, offset)?)
+pub fn read_uint16(buffered: InputBuffer, offset: usize) -> SizedResult<u16> {
+    internal_read_uint16(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_uint32(bytes: &[u8]) -> SizedResult<u32> {
@@ -147,8 +164,8 @@ pub(crate) fn internal_read_uint32(bytes: &[u8]) -> SizedResult<u32> {
 }
 
 #[pyfunction]
-pub fn read_uint32(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<u32> {
-    internal_read_uint32(data_from_input(py, buffered, offset)?)
+pub fn read_uint32(buffered: InputBuffer, offset: usize) -> SizedResult<u32> {
+    internal_read_uint32(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_uint64(bytes: &[u8]) -> SizedResult<u64> {
@@ -161,8 +178,8 @@ pub(crate) fn internal_read_uint64(bytes: &[u8]) -> SizedResult<u64> {
 }
 
 #[pyfunction]
-pub fn read_uint64(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<u64> {
-    internal_read_uint64(data_from_input(py, buffered, offset)?)
+pub fn read_uint64(buffered: InputBuffer, offset: usize) -> SizedResult<u64> {
+    internal_read_uint64(buffered.at(offset)?)
 }
 
 // See description and Kafka implementation.
@@ -205,8 +222,8 @@ pub(crate) fn internal_read_unsigned_varint(bytes: &[u8]) -> SizedResult<u32> {
 }
 
 #[pyfunction]
-pub fn read_unsigned_varint(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<u32> {
-    internal_read_unsigned_varint(data_from_input(py, buffered, offset)?)
+pub fn read_unsigned_varint(buffered: InputBuffer, offset: usize) -> SizedResult<u32> {
+    internal_read_unsigned_varint(buffered.at(offset)?)
 }
 
 // See description and Kafka implementation.
@@ -249,8 +266,8 @@ pub(crate) fn internal_read_unsigned_varlong(bytes: &[u8]) -> SizedResult<u64> {
 }
 
 #[pyfunction]
-pub fn read_unsigned_varlong(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<u64> {
-    internal_read_unsigned_varlong(data_from_input(py, buffered, offset)?)
+pub fn read_unsigned_varlong(buffered: InputBuffer, offset: usize) -> SizedResult<u64> {
+    internal_read_unsigned_varlong(buffered.at(offset)?)
 }
 
 pub(crate) fn zigzag_decode(encoded: u64) -> i64 {
@@ -258,14 +275,14 @@ pub(crate) fn zigzag_decode(encoded: u64) -> i64 {
 }
 
 #[pyfunction]
-pub fn read_signed_varint(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<i64> {
-    let (enc, size) = internal_read_unsigned_varint(data_from_input(py, buffered, offset)?)?;
+pub fn read_signed_varint(buffered: InputBuffer, offset: usize) -> SizedResult<i64> {
+    let (enc, size) = internal_read_unsigned_varint(buffered.at(offset)?)?;
     Ok((zigzag_decode(u64::from(enc)), size))
 }
 
 #[pyfunction]
-pub fn read_signed_varlong(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<i64> {
-    let (enc, size) = internal_read_unsigned_varlong(data_from_input(py, buffered, offset)?)?;
+pub fn read_signed_varlong(buffered: InputBuffer, offset: usize) -> SizedResult<i64> {
+    let (enc, size) = internal_read_unsigned_varlong(buffered.at(offset)?)?;
     Ok((zigzag_decode(enc), size))
 }
 
@@ -279,8 +296,8 @@ pub(crate) fn internal_read_float64(bytes: &[u8]) -> SizedResult<f64> {
 }
 
 #[pyfunction]
-pub fn read_float64(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<f64> {
-    internal_read_float64(data_from_input(py, buffered, offset)?)
+pub fn read_float64(buffered: InputBuffer, offset: usize) -> SizedResult<f64> {
+    internal_read_float64(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_compact_string_as_bytes(bytes: &[u8]) -> SizedResult<&[u8]> {
@@ -302,12 +319,13 @@ pub(crate) fn internal_read_compact_string_as_bytes(bytes: &[u8]) -> SizedResult
 }
 
 #[pyfunction]
-pub fn read_compact_string_as_bytes<'a>(
-    py: Python<'a>,
-    buffered: Py<PyAny>,
+pub fn read_compact_string_as_bytes<'py>(
+    py: Python<'py>,
+    buffered: InputBuffer,
     offset: usize,
-) -> SizedResult<&'a [u8]> {
-    internal_read_compact_string_as_bytes(data_from_input(py, buffered, offset)?)
+) -> SizedResult<Bound<'py, PyBytes>> {
+    let (value, size) = internal_read_compact_string_as_bytes(buffered.at(offset)?)?;
+    Ok((PyBytes::new(py, value), size))
 }
 
 pub(crate) fn internal_read_compact_string_as_bytes_nullable(
@@ -329,12 +347,13 @@ pub(crate) fn internal_read_compact_string_as_bytes_nullable(
 }
 
 #[pyfunction]
-pub fn read_compact_string_as_bytes_nullable<'a>(
-    py: Python<'a>,
-    buffered: Py<PyAny>,
+pub fn read_compact_string_as_bytes_nullable<'py>(
+    py: Python<'py>,
+    buffered: InputBuffer,
     offset: usize,
-) -> SizedResult<Option<&'a [u8]>> {
-    internal_read_compact_string_as_bytes_nullable(data_from_input(py, buffered, offset)?)
+) -> SizedResult<Option<Bound<'py, PyBytes>>> {
+    let (value, size) = internal_read_compact_string_as_bytes_nullable(buffered.at(offset)?)?;
+    Ok((value.map(|bytes| PyBytes::new(py, bytes)), size))
 }
 
 pub(crate) fn internal_slice_as_string(
@@ -367,12 +386,13 @@ pub(crate) fn internal_read_compact_string(bytes: &[u8]) -> SizedResult<&str> {
 }
 
 #[pyfunction]
-pub fn read_compact_string<'a>(
-    py: Python<'a>,
-    buffered: Py<PyAny>,
+pub fn read_compact_string<'py>(
+    py: Python<'py>,
+    buffered: InputBuffer,
     offset: usize,
-) -> SizedResult<&'a str> {
-    internal_read_compact_string(data_from_input(py, buffered, offset)?)
+) -> SizedResult<Bound<'py, PyString>> {
+    let (value, size) = internal_read_compact_string(buffered.at(offset)?)?;
+    Ok((PyString::new(py, value), size))
 }
 
 pub(crate) fn internal_read_compact_string_nullable(bytes: &[u8]) -> SizedResult<Option<&str>> {
@@ -388,12 +408,13 @@ pub(crate) fn internal_read_compact_string_nullable(bytes: &[u8]) -> SizedResult
 }
 
 #[pyfunction]
-pub fn read_compact_string_nullable<'a>(
-    py: Python<'a>,
-    buffered: Py<PyAny>,
+pub fn read_compact_string_nullable<'py>(
+    py: Python<'py>,
+    buffered: InputBuffer,
     offset: usize,
-) -> SizedResult<Option<&'a str>> {
-    internal_read_compact_string_nullable(data_from_input(py, buffered, offset)?)
+) -> SizedResult<Option<Bound<'py, PyString>>> {
+    let (value, size) = internal_read_compact_string_nullable(buffered.at(offset)?)?;
+    Ok((value.map(|string| PyString::new(py, string)), size))
 }
 
 pub(crate) fn internal_read_int16_as_usize(bytes: &[u8]) -> SizedResult<Option<usize>> {
@@ -443,12 +464,13 @@ pub(crate) fn internal_read_legacy_bytes(bytes: &[u8]) -> SizedResult<&[u8]> {
 }
 
 #[pyfunction]
-pub fn read_legacy_bytes<'a>(
-    py: Python<'a>,
-    buffered: Py<PyAny>,
+pub fn read_legacy_bytes<'py>(
+    py: Python<'py>,
+    buffered: InputBuffer,
     offset: usize,
-) -> SizedResult<&'a [u8]> {
-    internal_read_legacy_bytes(data_from_input(py, buffered, offset)?)
+) -> SizedResult<Bound<'py, PyBytes>> {
+    let (value, size) = internal_read_legacy_bytes(buffered.at(offset)?)?;
+    Ok((PyBytes::new(py, value), size))
 }
 
 pub(crate) fn internal_read_nullable_legacy_bytes(bytes: &[u8]) -> SizedResult<Option<&[u8]>> {
@@ -463,12 +485,13 @@ pub(crate) fn internal_read_nullable_legacy_bytes(bytes: &[u8]) -> SizedResult<O
 }
 
 #[pyfunction]
-pub fn read_nullable_legacy_bytes<'a>(
-    py: Python<'a>,
-    buffered: Py<PyAny>,
+pub fn read_nullable_legacy_bytes<'py>(
+    py: Python<'py>,
+    buffered: InputBuffer,
     offset: usize,
-) -> SizedResult<Option<&'a [u8]>> {
-    internal_read_nullable_legacy_bytes(data_from_input(py, buffered, offset)?)
+) -> SizedResult<Option<Bound<'py, PyBytes>>> {
+    let (value, size) = internal_read_nullable_legacy_bytes(buffered.at(offset)?)?;
+    Ok((value.map(|bytes| PyBytes::new(py, bytes)), size))
 }
 
 pub(crate) fn internal_read_legacy_string(bytes: &[u8]) -> SizedResult<&str> {
@@ -482,12 +505,13 @@ pub(crate) fn internal_read_legacy_string(bytes: &[u8]) -> SizedResult<&str> {
 }
 
 #[pyfunction]
-pub fn read_legacy_string<'a>(
-    py: Python<'a>,
-    buffered: Py<PyAny>,
+pub fn read_legacy_string<'py>(
+    py: Python<'py>,
+    buffered: InputBuffer,
     offset: usize,
-) -> SizedResult<&'a str> {
-    internal_read_legacy_string(data_from_input(py, buffered, offset)?)
+) -> SizedResult<Bound<'py, PyString>> {
+    let (value, size) = internal_read_legacy_string(buffered.at(offset)?)?;
+    Ok((PyString::new(py, value), size))
 }
 
 pub(crate) fn internal_nullable_read_legacy_string(bytes: &[u8]) -> SizedResult<Option<&str>> {
@@ -502,21 +526,18 @@ pub(crate) fn internal_nullable_read_legacy_string(bytes: &[u8]) -> SizedResult<
 }
 
 #[pyfunction]
-pub fn read_nullable_legacy_string<'a>(
-    py: Python<'a>,
-    buffered: Py<PyAny>,
+pub fn read_nullable_legacy_string<'py>(
+    py: Python<'py>,
+    buffered: InputBuffer,
     offset: usize,
-) -> SizedResult<Option<&'a str>> {
-    internal_nullable_read_legacy_string(data_from_input(py, buffered, offset)?)
+) -> SizedResult<Option<Bound<'py, PyString>>> {
+    let (value, size) = internal_nullable_read_legacy_string(buffered.at(offset)?)?;
+    Ok((value.map(|string| PyString::new(py, string)), size))
 }
 
 #[pyfunction]
-pub fn read_legacy_array_length(
-    py: Python,
-    buffered: Py<PyAny>,
-    offset: usize,
-) -> SizedResult<i32> {
-    internal_read_int32(data_from_input(py, buffered, offset)?)
+pub fn read_legacy_array_length(buffered: InputBuffer, offset: usize) -> SizedResult<i32> {
+    internal_read_int32(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_compact_array_length(bytes: &[u8]) -> SizedResult<Option<usize>> {
@@ -530,11 +551,10 @@ pub(crate) fn internal_read_compact_array_length(bytes: &[u8]) -> SizedResult<Op
 
 #[pyfunction]
 pub fn read_compact_array_length(
-    py: Python,
-    buffered: Py<PyAny>,
+    buffered: InputBuffer,
     offset: usize,
 ) -> SizedResult<Option<usize>> {
-    internal_read_compact_array_length(data_from_input(py, buffered, offset)?)
+    internal_read_compact_array_length(buffered.at(offset)?)
 }
 
 /// Reject array lengths that exceed the remaining bytes, as Kafka does. Array readers
@@ -582,11 +602,12 @@ pub(crate) fn instantiate_uuid<'a>(
 }
 
 #[pyfunction]
-pub fn read_uuid(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<Option<Py<PyAny>>> {
-    instantiate_uuid(
-        py,
-        internal_read_uuid(data_from_input(py, buffered, offset)?)?,
-    )
+pub fn read_uuid(
+    py: Python,
+    buffered: InputBuffer,
+    offset: usize,
+) -> SizedResult<Option<Py<PyAny>>> {
+    instantiate_uuid(py, internal_read_uuid(buffered.at(offset)?)?)
 }
 
 pub(crate) fn internal_read_error_code(bytes: &[u8]) -> SizedResult<i16> {
@@ -598,8 +619,8 @@ pub(crate) fn wrap_error_code_value(py: Python<'_>, int_value: i16) -> PyResult<
 }
 
 #[pyfunction]
-pub fn read_error_code(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<Py<PyAny>> {
-    let (int_value, end_offset) = internal_read_error_code(data_from_input(py, buffered, offset)?)?;
+pub fn read_error_code(py: Python, buffered: InputBuffer, offset: usize) -> SizedResult<Py<PyAny>> {
+    let (int_value, end_offset) = internal_read_error_code(buffered.at(offset)?)?;
     let error_code = wrap_error_code_value(py, int_value)?;
     Ok((error_code, end_offset))
 }
@@ -615,11 +636,10 @@ pub(crate) fn internal_read_timedelta_i32(bytes: &[u8]) -> SizedResult<i32> {
 #[pyfunction]
 pub fn read_timedelta_i32(
     py: Python,
-    buffered: Py<PyAny>,
+    buffered: InputBuffer,
     offset: usize,
 ) -> SizedResult<Py<PyAny>> {
-    let (int_value, end_offset) =
-        internal_read_timedelta_i32(data_from_input(py, buffered, offset)?)?;
+    let (int_value, end_offset) = internal_read_timedelta_i32(buffered.at(offset)?)?;
     let timedelta = instantiate_timedelta(py, i64::from(int_value))?;
     Ok((timedelta, end_offset))
 }
@@ -631,11 +651,10 @@ pub(crate) fn internal_read_timedelta_i64(bytes: &[u8]) -> SizedResult<i64> {
 #[pyfunction]
 pub fn read_timedelta_i64(
     py: Python,
-    buffered: Py<PyAny>,
+    buffered: InputBuffer,
     offset: usize,
 ) -> SizedResult<Py<PyAny>> {
-    let (int_value, end_offset) =
-        internal_read_timedelta_i64(data_from_input(py, buffered, offset)?)?;
+    let (int_value, end_offset) = internal_read_timedelta_i64(buffered.at(offset)?)?;
     let timedelta = instantiate_timedelta(py, int_value)?;
     Ok((timedelta, end_offset))
 }
@@ -659,9 +678,12 @@ pub(crate) fn internal_read_datetime_i64(bytes: &[u8]) -> SizedResult<i64> {
 }
 
 #[pyfunction]
-pub fn read_datetime_i64(py: Python, buffered: Py<PyAny>, offset: usize) -> SizedResult<Py<PyAny>> {
-    let (timestamp_ms, end_offset) =
-        internal_read_datetime_i64(data_from_input(py, buffered, offset)?)?;
+pub fn read_datetime_i64(
+    py: Python,
+    buffered: InputBuffer,
+    offset: usize,
+) -> SizedResult<Py<PyAny>> {
+    let (timestamp_ms, end_offset) = internal_read_datetime_i64(buffered.at(offset)?)?;
     let datetime = tz_aware_from_i64(py, timestamp_ms)?;
     Ok((datetime, end_offset))
 }
@@ -680,10 +702,10 @@ pub(crate) fn internal_read_nullable_datetime_i64(bytes: &[u8]) -> SizedResult<O
 #[pyfunction]
 pub fn read_nullable_datetime_i64(
     py: Python,
-    buffered: Py<PyAny>,
+    buffered: InputBuffer,
     offset: usize,
 ) -> SizedResult<Option<Py<PyAny>>> {
-    match internal_read_nullable_datetime_i64(data_from_input(py, buffered, offset)?)? {
+    match internal_read_nullable_datetime_i64(buffered.at(offset)?)? {
         (Some(timestamp_ms), end_offset) => {
             Ok((Some(tz_aware_from_i64(py, timestamp_ms)?), end_offset))
         }
