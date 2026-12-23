@@ -1,8 +1,10 @@
 import datetime
 import gc
+import gzip
 import tracemalloc
 
 from io import BytesIO
+from typing import Final
 
 import pytest
 
@@ -12,8 +14,10 @@ from kio.records.readers import read_batch
 from kio.records.readers import read_header
 from kio.records.readers import read_record
 from kio.records.readers import read_signed_compact_string_as_bytes_nullable
+from kio.records.schema import Record
 from kio.records.schema import RecordBatch
 from kio.records.schema import RecordHeader
+from kio.records.writers import write_record
 from kio.serial.errors import BufferUnderflow
 from kio.serial.errors import OutOfBoundValue
 from kio.serial.writers import write_int8
@@ -23,12 +27,18 @@ from kio.serial.writers import write_int64
 from kio.serial.writers import write_signed_varint
 from kio.serial.writers import write_signed_varlong
 from kio.serial.writers import write_uint32
+from kio.serial.writers import write_unsigned_varint
 from kio.static.primitive import i8
 from kio.static.primitive import i16
 from kio.static.primitive import i32
 from kio.static.primitive import i64
 from kio.static.primitive import u32
+from kio.static.primitive import uvarint
 
+from .fixtures import batch_header_size
+from .fixtures import codec_ids
+from .fixtures import kafka_compressed_batches
+from .fixtures import kafka_compressed_records
 from .fixtures import record_batch_data_v2
 
 
@@ -406,8 +416,8 @@ class TestReadBatch:
         ):
             read_batch(buffer.getvalue(), 0)
 
-    @pytest.mark.parametrize("codec", range(1, 5))
-    def test_raises_value_error_for_compressed_batch(
+    @pytest.mark.parametrize("codec", range(5, 8))
+    def test_raises_value_error_for_unknown_codec(
         self,
         buffer: BytesIO,
         codec: int,
@@ -421,7 +431,7 @@ class TestReadBatch:
 
         with pytest.raises(
             ValueError,
-            match=r"^Compressed record batches are not supported$",
+            match=rf"^Unknown compression codec: {codec}$",
         ):
             read_batch(buffer.getvalue(), 0)
 
@@ -476,3 +486,253 @@ class TestReadBatch:
 
         with pytest.raises(BufferUnderflow, match=r"^Buffer is exhausted$"):
             read_batch(buffer.getvalue()[:-1], 0)
+
+
+snappy_java_header: Final = b"\x82SNAPPY\x00" + (1).to_bytes(4, "big") * 2
+
+
+def write_records(
+    records: tuple[Record, ...],
+    base_timestamp: i64,
+    base_offset: i64,
+) -> bytes:
+    with BytesIO() as buffer:
+        for record in records:
+            write_record(buffer, record, base_timestamp, base_offset)
+        return buffer.getvalue()
+
+
+def raw_snappy_block(data: bytes) -> bytes:
+    with BytesIO() as buffer:
+        write_unsigned_varint(buffer, uvarint(len(data)))
+        # A single literal, whose tag of 61 puts its length minus one in the two bytes
+        # that follow.
+        buffer.write(bytes([61 << 2]))
+        buffer.write((len(data) - 1).to_bytes(2, "little"))
+        buffer.write(data)
+        return buffer.getvalue()
+
+
+def snappy_java_block(data: bytes) -> bytes:
+    block = raw_snappy_block(data)
+    return len(block).to_bytes(4, "big") + block
+
+
+# The records of the Kafka fixtures, encoded against the base timestamp and offset of
+# zero that write_raw_batch writes.
+uncompressed_records: Final = write_records(
+    kafka_compressed_records,
+    base_timestamp=i64(0),
+    base_offset=i64(0),
+)
+
+
+class TestReadCompressedBatch:
+    @pytest.mark.parametrize("codec_name", codec_ids)
+    def test_can_read_batch_that_kafka_compressed(self, codec_name: str) -> None:
+        data = kafka_compressed_batches[codec_name]
+
+        batch, size = read_batch(data, 0)
+
+        assert size == len(data)
+        assert batch.attributes == codec_ids[codec_name]
+        assert batch.records == kafka_compressed_records
+
+    @pytest.mark.parametrize("codec_name", codec_ids)
+    def test_limits_decompressed_size(self, codec_name: str) -> None:
+        data = kafka_compressed_batches[codec_name]
+        batch, _ = read_batch(data, 0)
+        decompressed_size = len(
+            write_records(batch.records, batch.base_timestamp, batch.base_offset)
+        )
+
+        assert read_batch(data, 0, max_decompressed_bytes=decompressed_size) == (
+            batch,
+            len(data),
+        )
+        with pytest.raises(
+            ValueError,
+            match=(
+                rf"^Record batch decompresses to more than {decompressed_size - 1} "
+                rf"bytes$"
+            ),
+        ):
+            read_batch(data, 0, max_decompressed_bytes=decompressed_size - 1)
+
+    @pytest.mark.parametrize("codec_name", codec_ids)
+    def test_raises_value_error_for_truncated_records(
+        self,
+        buffer: BytesIO,
+        codec_name: str,
+    ) -> None:
+        compressed = kafka_compressed_batches[codec_name][batch_header_size:]
+        write_raw_batch(
+            buffer,
+            record_count=len(kafka_compressed_records),
+            records_data=compressed[: len(compressed) // 2],
+            attributes=i16(codec_ids[codec_name]),
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=rf"^Failed to decompress {codec_name} records: ",
+        ):
+            read_batch(buffer.getvalue(), 0)
+
+    @pytest.mark.parametrize("codec_id", codec_ids.values())
+    def test_can_read_compressed_batch_without_records(
+        self,
+        buffer: BytesIO,
+        codec_id: int,
+    ) -> None:
+        write_raw_batch(
+            buffer,
+            record_count=0,
+            records_data=b"",
+            attributes=i16(codec_id),
+        )
+
+        batch, _ = read_batch(buffer.getvalue(), 0)
+
+        assert batch.records == ()
+
+    def test_can_read_concatenated_gzip_members(self, buffer: BytesIO) -> None:
+        write_raw_batch(
+            buffer,
+            record_count=len(kafka_compressed_records),
+            records_data=(
+                gzip.compress(uncompressed_records[:50])
+                + gzip.compress(uncompressed_records[50:])
+            ),
+            attributes=i16(codec_ids["gzip"]),
+        )
+
+        batch, _ = read_batch(buffer.getvalue(), 0)
+
+        assert batch.records == kafka_compressed_records
+
+    @pytest.mark.parametrize(
+        "compressed",
+        (
+            pytest.param(raw_snappy_block(uncompressed_records), id="raw block"),
+            pytest.param(
+                snappy_java_header
+                + snappy_java_block(uncompressed_records[:50])
+                + snappy_java_block(uncompressed_records[50:]),
+                id="two blocks",
+            ),
+            pytest.param(
+                snappy_java_header
+                + snappy_java_block(uncompressed_records[:50])
+                + snappy_java_header
+                + snappy_java_block(uncompressed_records[50:]),
+                id="concatenated streams",
+            ),
+            # snappy-java ends a stream at fewer than four remaining bytes.
+            pytest.param(
+                snappy_java_header
+                + snappy_java_block(uncompressed_records)
+                + b"\x00\x00\x00",
+                id="trailing bytes",
+            ),
+            # snappy-java ends a stream at a header whose first four bytes are the
+            # magic's, but whose remaining bytes aren't.
+            pytest.param(
+                snappy_java_header
+                + snappy_java_block(uncompressed_records)
+                + b"\x82SNAPPY\x01"
+                + bytes(8)
+                + b"ignored",
+                id="trailing header without magic",
+            ),
+        ),
+    )
+    def test_can_read_snappy_framings(
+        self,
+        buffer: BytesIO,
+        compressed: bytes,
+    ) -> None:
+        write_raw_batch(
+            buffer,
+            record_count=len(kafka_compressed_records),
+            records_data=compressed,
+            attributes=i16(codec_ids["snappy"]),
+        )
+
+        batch, _ = read_batch(buffer.getvalue(), 0)
+
+        assert batch.records == kafka_compressed_records
+
+    @pytest.mark.parametrize(
+        ("compressed", "error"),
+        (
+            (snappy_java_header + b"\xff\xff\xff\xff", "invalid block length: -1"),
+            (
+                snappy_java_header + snappy_java_block(uncompressed_records)[:-1],
+                "truncated block",
+            ),
+            (
+                snappy_java_header
+                + snappy_java_block(uncompressed_records)
+                + snappy_java_header[:-1],
+                "truncated stream header",
+            ),
+        ),
+    )
+    def test_raises_value_error_for_invalid_snappy_java_stream(
+        self,
+        buffer: BytesIO,
+        compressed: bytes,
+        error: str,
+    ) -> None:
+        write_raw_batch(
+            buffer,
+            record_count=len(kafka_compressed_records),
+            records_data=compressed,
+            attributes=i16(codec_ids["snappy"]),
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=rf"^Failed to decompress snappy records: {error}$",
+        ):
+            read_batch(buffer.getvalue(), 0)
+
+    def test_limits_decompressed_size_across_snappy_blocks(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        write_raw_batch(
+            buffer,
+            record_count=len(kafka_compressed_records),
+            records_data=(
+                snappy_java_header
+                + snappy_java_block(uncompressed_records[:50])
+                + snappy_java_block(uncompressed_records[50:])
+            ),
+            attributes=i16(codec_ids["snappy"]),
+        )
+        limit = len(uncompressed_records) - 1
+
+        with pytest.raises(
+            ValueError,
+            match=rf"^Record batch decompresses to more than {limit} bytes$",
+        ):
+            read_batch(buffer.getvalue(), 0, max_decompressed_bytes=limit)
+
+    def test_raises_value_error_for_data_past_last_record(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        write_raw_batch(
+            buffer,
+            record_count=len(kafka_compressed_records),
+            records_data=raw_snappy_block(uncompressed_records + b"\x00"),
+            attributes=i16(codec_ids["snappy"]),
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=r"^Decompressed record batch contains data past its last record$",
+        ):
+            read_batch(buffer.getvalue(), 0)
