@@ -299,7 +299,10 @@ def write_timedelta_i64(buffer: Writable, value: i64Timedelta) -> None:
 
 
 def write_datetime_i64(buffer: Writable, value: datetime.datetime) -> None:
-    write_int64(buffer, (value - _epoch) // _millisecond)  # type: ignore[arg-type]
+    timestamp = (value - _epoch) // _millisecond
+    if timestamp < 0:
+        raise OutOfBoundValue("Cannot write negative timestamp")
+    write_int64(buffer, timestamp)  # type: ignore[arg-type]
 
 
 def write_nullable_datetime_i64(
