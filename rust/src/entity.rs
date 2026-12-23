@@ -137,7 +137,7 @@ impl EntityReader {
         buffer: InputBuffer,
         offset: usize,
     ) -> PyResult<(Py<PyAny>, usize)> {
-        parse_entity(py, &self.schema, buffer.at(offset)?, 0)
+        parse_entity(py, &self.schema, buffer.at(offset)?)
     }
 }
 
@@ -155,7 +155,7 @@ impl FieldReader {
         buffer: InputBuffer,
         offset: usize,
     ) -> PyResult<(Py<PyAny>, usize)> {
-        read_field(py, &self.schema, buffer.at(offset)?, 0)
+        read_field(py, &self.schema, buffer.at(offset)?)
     }
 }
 
