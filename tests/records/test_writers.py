@@ -247,6 +247,64 @@ def test_write_new_batch_raises_value_error_for_empty_batch() -> None:
         write_batch(buffer, batch)
 
 
+@pytest.mark.parametrize("codec", range(1, 5))
+def test_write_new_batch_raises_value_error_for_compression_codec(codec: int) -> None:
+    batch = NewRecordBatch(
+        producer_id=i64(-1),
+        producer_epoch=i16(-1),
+        base_sequence=i32(-1),
+        attributes=i16(codec),
+        records=(
+            Record(
+                attributes=i8(0),
+                timestamp=TZAwareMicros.parse(
+                    datetime.datetime(2017, 8, 20, tzinfo=datetime.UTC)
+                ),
+                offset=i64(0),
+                key=None,
+                value=b"123",
+                headers=(),
+            ),
+        ),
+    )
+
+    with io.BytesIO() as buffer:
+        with pytest.raises(
+            ValueError,
+            match=r"^Compressed record batches are not supported$",
+        ):
+            write_batch(buffer, batch)
+        assert buffer.getvalue() == b""
+
+
+@pytest.mark.parametrize("codec", range(1, 5))
+def test_write_prepared_batch_raises_value_error_for_compression_codec(
+    codec: int,
+) -> None:
+    batch = RecordBatch(
+        base_offset=i64(0),
+        batch_length=i32(59),
+        partition_leader_epoch=i32(1),
+        crc=u32(0),
+        attributes=i16(codec),
+        last_offset_delta=i32(0),
+        base_timestamp=i64(1503229838908),
+        max_timestamp=i64(1503229838908),
+        producer_id=i64(-1),
+        producer_epoch=i16(-1),
+        base_sequence=i32(-1),
+        records=(),
+    )
+
+    with io.BytesIO() as buffer:
+        with pytest.raises(
+            ValueError,
+            match=r"^Compressed record batches are not supported$",
+        ):
+            write_batch(buffer, batch)
+        assert buffer.getvalue() == b""
+
+
 def test_can_write_existing_batch_like_kafka_python() -> None:
     batch = RecordBatch(
         base_offset=i64(0),
