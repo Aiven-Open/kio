@@ -51,7 +51,7 @@ repos:
         additional_dependencies:
           - typing-extensions==4.16.0
           - pytest==9.2.0
-          - pydantic==1.10.27
+          - pydantic==2.14.4
           - hypothesis==6.177.3
           - types-requests==2.33.0.20261030
 

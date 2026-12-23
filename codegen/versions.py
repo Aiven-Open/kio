@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from collections.abc import Iterator
 from typing import NamedTuple
+
+from pydantic import GetCoreSchemaHandler
+from pydantic_core import CoreSchema
+from pydantic_core import core_schema
 
 
 class VersionRange(NamedTuple):
@@ -17,7 +20,11 @@ class VersionRange(NamedTuple):
         return self.low > self.high
 
     @classmethod
-    def __get_validators__(cls) -> Iterator[Callable[[object], VersionRange]]:
+    def __get_pydantic_core_schema__(
+        cls,
+        source_type: object,
+        handler: GetCoreSchemaHandler,
+    ) -> CoreSchema:
         def parse_valid_versions(value: object) -> VersionRange:
             if not isinstance(value, str):
                 raise ValueError("Version range must be str")
@@ -43,7 +50,7 @@ class VersionRange(NamedTuple):
 
             return VersionRange(int(low), int(high))
 
-        yield parse_valid_versions
+        return core_schema.no_info_plain_validator_function(parse_valid_versions)
 
     @property
     def int_range(self) -> range:

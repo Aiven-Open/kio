@@ -6,20 +6,24 @@ import pathlib
 import re
 import textwrap
 
-from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from typing import Final
 from typing import Literal
 from typing import NamedTuple
+from typing import Self
 from typing import TypeAlias
 from typing import assert_never
 
 import pydantic
 
-from pydantic import root_validator
-from pydantic import validator
+from pydantic import GetCoreSchemaHandler
+from pydantic import TypeAdapter
+from pydantic import field_validator
+from pydantic import model_validator
+from pydantic_core import CoreSchema
+from pydantic_core import core_schema
 
 from .util import BaseModel
 from .versions import VersionRange
@@ -30,7 +34,11 @@ structs_registry: dict[str, CommonStruct] = {}
 
 class EntityType(str):
     @classmethod
-    def __get_validators__(cls) -> Iterator[Callable[[object], EntityType]]:
+    def __get_pydantic_core_schema__(
+        cls,
+        source_type: object,
+        handler: GetCoreSchemaHandler,
+    ) -> CoreSchema:
         def parse_entity_type(value: object) -> EntityType:
             if not isinstance(value, str):
                 raise ValueError("EntityType must be str")
@@ -38,12 +46,16 @@ class EntityType(str):
                 raise ValueError("EntityType cannot contain []")
             return EntityType(value)
 
-        yield parse_entity_type
+        return core_schema.no_info_plain_validator_function(parse_entity_type)
 
 
 class EntityArrayType(str):
     @classmethod
-    def __get_validators__(cls) -> Iterator[Callable[[object], EntityArrayType]]:
+    def __get_pydantic_core_schema__(
+        cls,
+        source_type: object,
+        handler: GetCoreSchemaHandler,
+    ) -> CoreSchema:
         def parse_entity_array_type(value: object) -> EntityArrayType:
             if not isinstance(value, str):
                 raise ValueError("EntityArrayType must be str")
@@ -53,7 +65,7 @@ class EntityArrayType(str):
 
             return EntityArrayType(value.removeprefix("[]"))
 
-        yield parse_entity_array_type
+        return core_schema.no_info_plain_validator_function(parse_entity_array_type)
 
 
 class Primitive(enum.Enum):
@@ -123,7 +135,11 @@ class PrimitiveArrayType(NamedTuple):
     item_type: Primitive
 
     @classmethod
-    def __get_validators__(cls) -> Iterator[Callable[[object], PrimitiveArrayType]]:
+    def __get_pydantic_core_schema__(
+        cls,
+        source_type: object,
+        handler: GetCoreSchemaHandler,
+    ) -> CoreSchema:
         def parse_primitive_array_type(value: object) -> PrimitiveArrayType:
             if not isinstance(value, str):
                 raise ValueError("PrimitiveArrayType must be str")
@@ -132,7 +148,7 @@ class PrimitiveArrayType(NamedTuple):
             primitive = Primitive(value.removeprefix("[]"))
             return PrimitiveArrayType(primitive)
 
-        yield parse_primitive_array_type
+        return core_schema.no_info_plain_validator_function(parse_primitive_array_type)
 
 
 def parse_common_struct_reference(struct_name: object) -> CommonStruct:
@@ -149,7 +165,11 @@ class CommonStructArrayType(NamedTuple):
     struct: CommonStruct
 
     @classmethod
-    def __get_validators__(cls) -> Iterator[Callable[[object], CommonStructArrayType]]:
+    def __get_pydantic_core_schema__(
+        cls,
+        source_type: object,
+        handler: GetCoreSchemaHandler,
+    ) -> CoreSchema:
         def parse_common_struct_array_type(value: object) -> CommonStructArrayType:
             if not isinstance(value, str):
                 raise ValueError("CommonStructArrayType must be str")
@@ -159,19 +179,25 @@ class CommonStructArrayType(NamedTuple):
             struct = parse_common_struct_reference(struct_name)
             return CommonStructArrayType(struct)
 
-        yield parse_common_struct_array_type
+        return core_schema.no_info_plain_validator_function(
+            parse_common_struct_array_type,
+        )
 
 
 class CommonStructType(NamedTuple):
     struct: CommonStruct
 
     @classmethod
-    def __get_validators__(cls) -> Iterator[Callable[[object], CommonStructType]]:
+    def __get_pydantic_core_schema__(
+        cls,
+        source_type: object,
+        handler: GetCoreSchemaHandler,
+    ) -> CoreSchema:
         def parse_common_struct_type(struct_name: object) -> CommonStructType:
             struct = parse_common_struct_reference(struct_name)
             return CommonStructType(struct)
 
-        yield parse_common_struct_type
+        return core_schema.no_info_plain_validator_function(parse_common_struct_type)
 
 
 class _BaseField(BaseModel):
@@ -190,7 +216,7 @@ class _BaseField(BaseModel):
     # there is no intent to treat this strictly, so it needs to be treated as a
     # "feature" of the schema format.
     # https://github.com/apache/kafka/pull/13680
-    @root_validator(pre=True)
+    @model_validator(mode="before")
     @classmethod
     def use_tagged_versions_as_fallback_for_versions(
         cls,
@@ -209,14 +235,10 @@ class _BaseField(BaseModel):
 
         return {**values, "versions": tagged_versions}
 
-    @root_validator
-    @classmethod
-    def validate_tag_tagged_versions_composite(
-        cls,
-        values: Mapping[str, object],
-    ) -> Mapping[str, object]:
-        tag = values["tag"]
-        tagged_versions = values["taggedVersions"]
+    @model_validator(mode="after")
+    def validate_tag_tagged_versions_composite(self) -> Self:
+        tag = self.tag
+        tagged_versions = self.taggedVersions
         if (tag is None and tagged_versions is not None) or (
             tag is not None and tagged_versions is None
         ):
@@ -224,7 +246,7 @@ class _BaseField(BaseModel):
                 f"`tag` and `taggedVersions` must either both be set or both be "
                 f"omitted, got {tag=!r} {tagged_versions=!r}"
             )
-        return values
+        return self
 
     def get_tag(self, version: int) -> int | None:
         if self.taggedVersions is None or not self.taggedVersions.matches(version):
@@ -239,7 +261,7 @@ class _BaseField(BaseModel):
 
 
 # Defining this union before its members allows not having to call
-# EntityField.update_forward_refs().
+# EntityField.model_rebuild().
 Field: TypeAlias = "PrimitiveField | PrimitiveArrayField | EntityArrayField | CommonStructArrayField | EntityField | CommonStructField"
 timedelta_names: Final = frozenset(
     {
@@ -276,7 +298,14 @@ error_code_names: Final = frozenset({"ErrorCode", "PartitionErrorCode"})
 
 class PrimitiveField(_BaseField):
     type: Primitive
-    default: str | int | float | bool | None
+    default: str | None = None
+
+    # The schema writes some defaults as JSON numbers or booleans, but the code
+    # generator parses all defaults from strings.
+    @field_validator("default", mode="before")
+    @classmethod
+    def stringify_default(cls, value: object) -> object:
+        return str(value) if isinstance(value, int | float) else value
 
     def is_nullable(self, version: int) -> bool:
         # Primitive types are never optional
@@ -311,7 +340,7 @@ class PrimitiveField(_BaseField):
             )
         )
 
-    @root_validator(pre=True)
+    @model_validator(mode="before")
     @classmethod
     def special_case_error_code(
         cls,
@@ -325,7 +354,7 @@ class PrimitiveField(_BaseField):
     def _drop_ms_suffix(name: str) -> str:
         return name.removesuffix("Ms")
 
-    @root_validator(pre=True)
+    @model_validator(mode="before")
     @classmethod
     def special_case_time_fields(
         cls,
@@ -422,7 +451,7 @@ class NoValidVersionSchema(BaseModel):
     name: str
     validVersions: VersionRange
 
-    @validator("validVersions")
+    @field_validator("validVersions")
     @classmethod
     def must_have_no_valid_versions(cls, value: VersionRange) -> VersionRange:
         if not value.is_empty:
@@ -430,8 +459,7 @@ class NoValidVersionSchema(BaseModel):
         return value
 
 
-class Schema(BaseModel):
-    __root__: MessageSchema | HeaderSchema | DataSchema | NoValidVersionSchema
+Schema: TypeAlias = MessageSchema | HeaderSchema | DataSchema | NoValidVersionSchema
 
 
 class CommonStruct(BaseModel):
@@ -443,7 +471,7 @@ class CommonStruct(BaseModel):
 class CommonStructSchema(BaseModel):
     commonStructs: tuple[CommonStruct, ...] = ()
 
-    @validator("commonStructs", pre=True, always=False)
+    @field_validator("commonStructs", mode="before")
     @classmethod
     def solve_forward_references(cls, value: object) -> object:
         """
@@ -457,13 +485,13 @@ class CommonStructSchema(BaseModel):
         situation where it's no longer making progress.
         """
         if not isinstance(value, Sequence) or not value:
-            return value  # type: ignore[return-value]
+            return value
 
         def resolve_structs(raw_structs: Sequence[object]) -> Iterator[CommonStruct]:
             unsolved = []
             for struct_data in raw_structs:
                 try:
-                    struct = CommonStruct.parse_obj(struct_data)
+                    struct = CommonStruct.model_validate(struct_data)
                 except pydantic.ValidationError:
                     unsolved.append(struct_data)
                     continue
@@ -488,10 +516,11 @@ class CommonStructSchema(BaseModel):
                 raise RuntimeError("Struct with conflicting name is already registered")
             structs_registry[resolved_struct.name] = resolved_struct
 
-        yield from resolve_structs(value)
+        return tuple(resolve_structs(value))
 
 
-EntityArrayField.update_forward_refs()
+EntityArrayField.model_rebuild()
+schema_adapter: Final = TypeAdapter[Schema](Schema)
 
 
 def get_error_json(data: object, location: tuple[str | int, ...]) -> object:
@@ -505,13 +534,11 @@ def get_error_json(data: object, location: tuple[str | int, ...]) -> object:
 def parse_common_structs(json_structure: object) -> dict[str, CommonStruct]:
     return {
         struct.name: struct
-        for struct in CommonStructSchema.parse_obj(json_structure).commonStructs
+        for struct in CommonStructSchema.model_validate(json_structure).commonStructs
     }
 
 
-def parse_file(
-    path: pathlib.Path,
-) -> MessageSchema | HeaderSchema | DataSchema | NoValidVersionSchema:
+def parse_file(path: pathlib.Path) -> Schema:
     global structs_registry
     structs_registry = {}
 
@@ -526,7 +553,7 @@ def parse_file(
     structs_registry = parse_common_structs(parsed_json)
 
     try:
-        parsed_schema = Schema.parse_obj(parsed_json)
+        parsed_schema = schema_adapter.validate_python(parsed_json)
     except pydantic.ValidationError as exc:
         location = exc.errors()[-1]["loc"]
         extracted = textwrap.indent(
@@ -541,4 +568,4 @@ def parse_file(
         )
         raise
 
-    return parsed_schema.__root__
+    return parsed_schema

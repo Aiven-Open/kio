@@ -12,6 +12,7 @@ import requests
 
 from pydantic import BaseModel
 from pydantic import HttpUrl
+from pydantic import TypeAdapter
 
 from . import build_tag
 
@@ -24,14 +25,13 @@ list_url: Final = (
 )
 
 
-class ContentFile(BaseModel, allow_mutation=False):
+class ContentFile(BaseModel, frozen=True):
     name: str
     download_url: HttpUrl
     sha: str
 
 
-class ContentsResponse(BaseModel, allow_mutation=False):
-    __root__: tuple[ContentFile, ...]
+contents_response: Final = TypeAdapter(tuple[ContentFile, ...])
 
 
 def git_hash(file: Path) -> str | None:
@@ -53,7 +53,7 @@ def fetch_file(content_file: ContentFile) -> None:
 
     with (
         requests.get(
-            content_file.download_url,
+            str(content_file.download_url),
             stream=True,
             timeout=5,
         ) as stream_response,
@@ -82,13 +82,13 @@ def main() -> None:
     print("Fetching file list ...", end="", file=sys.stderr)
     response = requests.get(list_url, timeout=5)
     response.raise_for_status()
-    parsed_response = ContentsResponse.parse_raw(response.content)
+    content_files = contents_response.validate_json(response.content)
     print(" done.", file=sys.stderr)
 
     # Fetch and store each file, using threading.
     print("Fetching files ...", end="", file=sys.stderr)
     with ThreadPoolExecutor() as pool:
-        for content_file in parsed_response.__root__:
+        for content_file in content_files:
             pool.submit(fetch_file, content_file)
     print(" done.")
 
