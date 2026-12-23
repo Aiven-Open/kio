@@ -1,4 +1,6 @@
-//! Native parse schema: wire-format → Python values without per-field PyObject callables.
+//! Native entity schemas, and parsing from them: wire-format → Python values without
+//! per-field PyObject callables. `entity_writers.rs` writes entities from the same
+//! schemas.
 //!
 //! All Kafka nominal types (BrokerId, TopicName, …) are now phantom types whose
 //! `isinstance(x, T)` check passes for any value of the underlying wire type, so the
@@ -391,7 +393,7 @@ fn primitive_kind_from_kafka(
         ("datetime_i64", _, true) => PrimitiveKind::DatetimeI64Null,
         _ => {
             return Err(pyo3::exceptions::PyNotImplementedError::new_err(format!(
-                "Unsupported primitive for native parsing: kafka_type={} flexible={} optional={}",
+                "Unsupported primitive: kafka_type={} flexible={} optional={}",
                 kafka_type, flexible, optional
             )));
         }
@@ -402,7 +404,6 @@ fn primitive_kind_from_kafka(
 #[allow(clippy::too_many_arguments, non_snake_case)]
 pub(crate) fn build_field_schema(
     py: Python<'_>,
-    _entity_type: &Bound<'_, PyType>,
     field: &Bound<'_, PyAny>,
     is_request_header: bool,
     is_tagged_field: bool,
@@ -489,7 +490,6 @@ pub(crate) fn compile_entity_schema(
         let is_tagged_field = tag_opt.is_some();
         let field_schema = build_field_schema(
             py,
-            entity_type,
             &field,
             is_request_header,
             is_tagged_field,

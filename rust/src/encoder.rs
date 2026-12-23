@@ -165,6 +165,23 @@ impl Encode for SignedVarlong {
     }
 }
 
+/// The marker that precedes a nullable entity, as KIP-893 specifies.
+pub(crate) enum NullMarker {
+    Null,
+    Present,
+}
+
+impl Encode for NullMarker {
+    #[inline(always)]
+    fn encode(&self, encoder: &mut Encoder) {
+        let marker = match self {
+            Self::Null => -1,
+            Self::Present => 1,
+        };
+        encoder.write(Int8(marker));
+    }
+}
+
 /// The length of a compact array, string or bytes value, or null. Kafka encodes the
 /// length plus 1, such that null can be encoded as 0.
 pub(crate) struct CompactLength(UnsignedVarint);
@@ -178,6 +195,30 @@ impl CompactLength {
 }
 
 impl Encode for CompactLength {
+    #[inline(always)]
+    fn encode(&self, encoder: &mut Encoder) {
+        encoder.write(&self.0);
+    }
+}
+
+/// The length of a legacy array, or -1 for null.
+pub(crate) struct LegacyArrayLength(Int32);
+
+impl LegacyArrayLength {
+    pub(crate) const NULL: Self = Self(Int32(-1));
+
+    pub(crate) fn new(length: usize) -> PyResult<Self> {
+        let encoded = i32::try_from(length).map_err(|_| {
+            kio_errors::OutOfBoundValue::new_err(format!(
+                "Sequence is too long for legacy array format ({length} > {})",
+                i32::MAX,
+            ))
+        })?;
+        Ok(Self(Int32(encoded)))
+    }
+}
+
+impl Encode for LegacyArrayLength {
     #[inline(always)]
     fn encode(&self, encoder: &mut Encoder) {
         encoder.write(&self.0);

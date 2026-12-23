@@ -21,7 +21,18 @@ Serial
    entity of a mutable class could end up in one that the garbage collector would
    never free.
 
-.. autofunction:: kio.serial.entity_writer
+.. py:function:: kio.serial.entity_writer(entity_type: type[Entity], nullable: bool = False) -> Writer[Entity | None]
+   :module: kio.serial
+
+   :param entity_type: Entity class to serialize from.
+   :type entity_type: type[Entity]
+   :param bool nullable: When ``True``, the writer accepts ``None``, which it writes
+      as a null entity.
+   :rtype: Writer[Entity | None]
+
+   The writer encodes the whole entity before it passes the bytes to
+   ``buffer.write`` in one call, so an entity that can't be written leaves the buffer
+   untouched.
 
 Readers
 -------
