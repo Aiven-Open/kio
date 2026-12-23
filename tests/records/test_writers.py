@@ -1,6 +1,8 @@
 import datetime
 import io
 
+from collections.abc import Sequence
+
 import pytest
 
 from kio.records.schema import NewRecordBatch
@@ -8,6 +10,8 @@ from kio.records.schema import Record
 from kio.records.schema import RecordBatch
 from kio.records.schema import RecordHeader
 from kio.records.writers import write_batch
+from kio.records.writers import write_record
+from kio.serial.errors import OutOfBoundValue
 from kio.static.primitive import TZAwareMicros
 from kio.static.primitive import i8
 from kio.static.primitive import i16
@@ -245,6 +249,67 @@ def test_write_new_batch_raises_value_error_for_empty_batch() -> None:
         ),
     ):
         write_batch(buffer, batch)
+
+
+def _new_batch_at(
+    offsets: Sequence[int], timestamp: datetime.datetime
+) -> NewRecordBatch:
+    return NewRecordBatch(
+        producer_id=i64(-1),
+        producer_epoch=i16(-1),
+        base_sequence=i32(-1),
+        attributes=i16(0),
+        records=tuple(
+            Record(
+                attributes=i8(0),
+                timestamp=TZAwareMicros.parse(timestamp),
+                offset=i64(offset),
+                key=None,
+                value=b"123",
+                headers=(),
+            )
+            for offset in offsets
+        ),
+    )
+
+
+def test_write_new_batch_writes_timestamps_as_utc_milliseconds() -> None:
+    utc_plus_two = datetime.timezone(datetime.timedelta(hours=2))
+    utc_timestamp = datetime.datetime(
+        2017, 8, 20, 9, 50, 38, 908_000, tzinfo=datetime.UTC
+    )
+    local_timestamp = datetime.datetime(
+        2017, 8, 20, 11, 50, 38, 908_999, tzinfo=utc_plus_two
+    )
+
+    with io.BytesIO() as utc_buffer, io.BytesIO() as local_buffer:
+        write_batch(utc_buffer, _new_batch_at([0], utc_timestamp))
+        write_batch(local_buffer, _new_batch_at([0], local_timestamp))
+        assert local_buffer.getvalue() == utc_buffer.getvalue()
+
+
+def test_write_new_batch_raises_out_of_bound_value_for_last_offset_delta() -> None:
+    batch = _new_batch_at(
+        [0, i32.__high__ + 1],
+        datetime.datetime(2017, 8, 20, tzinfo=datetime.UTC),
+    )
+
+    with io.BytesIO() as buffer:
+        with pytest.raises(OutOfBoundValue):
+            write_batch(buffer, batch)
+        assert buffer.getvalue() == b""
+
+
+def test_write_record_raises_out_of_bound_value_for_offset_delta() -> None:
+    (record,) = _new_batch_at(
+        [i32.__high__ + 1],
+        datetime.datetime(2017, 8, 20, tzinfo=datetime.UTC),
+    ).records
+
+    with io.BytesIO() as buffer:
+        with pytest.raises(OutOfBoundValue):
+            write_record(buffer, record, base_timestamp=i64(0), base_offset=i64(0))
+        assert buffer.getvalue() == b""
 
 
 @pytest.mark.parametrize("codec", range(1, 5))
