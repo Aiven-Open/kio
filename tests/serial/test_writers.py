@@ -65,35 +65,33 @@ class IntWriterContract(Generic[_I_contra]):
     upper_limit_as_bytes: bytes
     zero_as_bytes: bytes
 
-    @property
-    def match_error_message(self) -> str:
-        return rf"format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-
-    @property
-    def upper_limit_error_message(self) -> str:
-        return self.match_error_message
-
-    @property
-    def lower_limit_error_message(self) -> str:
-        return self.match_error_message
+    def error_message(self, value: int) -> str:
+        return (
+            rf"^Value {value} is outside the range of \w+ "
+            rf"\({self.lower_limit} to {self.upper_limit}\)$"
+        )
 
     @classmethod
     def call_function(cls, buffer: io.BytesIO, value: int) -> None:
         cls.write_function(buffer, cast(_I_contra, value))
 
-    def test_raises_struct_error_when_exceeding_lower_limit(
+    def test_raises_out_of_bound_value_when_exceeding_lower_limit(
         self,
         buffer: io.BytesIO,
     ) -> None:
-        with pytest.raises(struct.error, match=self.lower_limit_error_message):
-            self.call_function(buffer, self.lower_limit - 1)
+        value = self.lower_limit - 1
+        with pytest.raises(OutOfBoundValue, match=self.error_message(value)):
+            self.call_function(buffer, value)
+        assert buffer.getvalue() == b""
 
-    def test_raises_struct_error_when_exceeding_upper_limit(
+    def test_raises_out_of_bound_value_when_exceeding_upper_limit(
         self,
         buffer: io.BytesIO,
     ) -> None:
-        with pytest.raises(struct.error, match=self.upper_limit_error_message):
-            self.call_function(buffer, self.upper_limit + 1)
+        value = self.upper_limit + 1
+        with pytest.raises(OutOfBoundValue, match=self.error_message(value)):
+            self.call_function(buffer, value)
+        assert buffer.getvalue() == b""
 
     def test_can_encode_lower_limit(self, buffer: io.BytesIO) -> None:
         self.call_function(buffer, self.lower_limit)
@@ -146,14 +144,6 @@ class TestWriteInt64(IntWriterContract):
     upper_limit_as_bytes = b"\x7f\xff\xff\xff\xff\xff\xff\xff"
     zero_as_bytes = b"\x00\x00\x00\x00\x00\x00\x00\x00"
 
-    @property
-    def match_error_message(self) -> str:
-        return (
-            rf"^'q' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            else r"^int too large to convert$"
-        )
-
 
 class TestWriteUint8(IntWriterContract):
     write_function = staticmethod(write_uint8)
@@ -170,14 +160,6 @@ class TestWriteUint16(IntWriterContract):
     upper_limit = 2**16 - 1
     upper_limit_as_bytes = b"\xff\xff"
 
-    @property
-    def lower_limit_error_message(self) -> str:
-        return (
-            rf"^'H' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            else r"^argument out of range$"
-        )
-
 
 class TestWriteUint32(IntWriterContract):
     write_function = staticmethod(write_uint32)
@@ -186,14 +168,6 @@ class TestWriteUint32(IntWriterContract):
     upper_limit = 2**32 - 1
     upper_limit_as_bytes = b"\xff\xff\xff\xff"
 
-    @property
-    def lower_limit_error_message(self) -> str:
-        return (
-            rf"^'I' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            else r"^argument out of range$"
-        )
-
 
 class TestWriteUint64(IntWriterContract):
     write_function = staticmethod(write_uint64)
@@ -201,23 +175,6 @@ class TestWriteUint64(IntWriterContract):
     lower_limit_as_bytes = zero_as_bytes = b"\x00\x00\x00\x00\x00\x00\x00\x00"
     upper_limit = 2**64 - 1
     upper_limit_as_bytes = b"\xff\xff\xff\xff\xff\xff\xff\xff"
-
-    @property
-    def lower_limit_error_message(self) -> str:
-        return (
-            rf"^'Q' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            # Note: this error message is clearly incorrect prior to 3.12.
-            else "^int too large to convert$"
-        )
-
-    @property
-    def upper_limit_error_message(self) -> str:
-        return (
-            rf"^'Q' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            else r"^int too large to convert$"
-        )
 
 
 class TestWriteUnsignedVarint:
@@ -606,6 +563,17 @@ class TestWriteTimedeltaI32:
         write_timedelta_i32(buffer, value)
         buffer.seek(0)
         assert buffer.read(4) == expected_bytes
+
+    def test_raises_out_of_bound_value_for_value_outside_i32(
+        self,
+        buffer: io.BytesIO,
+    ) -> None:
+        value = cast(i32Timedelta, datetime.timedelta(milliseconds=2**31))
+        with pytest.raises(
+            OutOfBoundValue,
+            match=r"^Value 2147483648 is outside the range of i32 ",
+        ):
+            write_timedelta_i32(buffer, value)
 
 
 class TestWriteTimedeltaI64:

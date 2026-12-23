@@ -33,39 +33,55 @@ T = TypeVar("T")
 Writer: TypeAlias = Callable[[Writable, T], None]
 
 
+def _check_range(value: int, bounds: type[Interval]) -> None:
+    if not isinstance(value, bounds):
+        raise OutOfBoundValue(
+            f"Value {value} is outside the range of {bounds.__name__} "
+            f"({bounds.__low__} to {bounds.__high__})"
+        )
+
+
 def write_boolean(buffer: Writable, value: bool) -> None:
     buffer.write(struct.pack(">?", value))
 
 
 def write_int8(buffer: Writable, value: i8) -> None:
+    _check_range(value, i8)
     buffer.write(struct.pack(">b", value))
 
 
 def write_int16(buffer: Writable, value: i16) -> None:
+    _check_range(value, i16)
     buffer.write(struct.pack(">h", value))
 
 
 def write_int32(buffer: Writable, value: i32) -> None:
+    _check_range(value, i32)
     buffer.write(struct.pack(">i", value))
 
 
 def write_int64(buffer: Writable, value: i64) -> None:
+    _check_range(value, i64)
     buffer.write(struct.pack(">q", value))
 
 
 def write_uint8(buffer: Writable, value: u8) -> None:
+    _check_range(value, u8)
     buffer.write(struct.pack(">B", value))
 
 
 def write_uint16(buffer: Writable, value: u16) -> None:
+    _check_range(value, u16)
     buffer.write(struct.pack(">H", value))
 
 
 def write_uint32(buffer: Writable, value: u32) -> None:
+    _check_range(value, u32)
     buffer.write(struct.pack(">I", value))
 
 
 def write_uint64(buffer: Writable, value: u64) -> None:
+    _check_range(value, u64)
     buffer.write(struct.pack(">Q", value))
 
 
@@ -87,14 +103,6 @@ def _write_varint(buffer: Writable, value: int) -> None:
     # Add (implicitly) 0 as the most significant bit - the indicator of the last
     # 7-bit chunk.
     buffer.write(seven_bit_chunk.to_bytes(1, "little"))
-
-
-def _check_range(value: int, bounds: type[Interval]) -> None:
-    if not isinstance(value, bounds):
-        raise OutOfBoundValue(
-            f"Value {value} is outside the range of {bounds.__name__} "
-            f"({bounds.__low__} to {bounds.__high__})"
-        )
 
 
 def write_unsigned_varint(buffer: Writable, value: uvarint) -> None:
