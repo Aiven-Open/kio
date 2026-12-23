@@ -7,13 +7,13 @@ from collections.abc import Callable
 from collections.abc import Sequence
 from contextlib import closing
 from typing import IO
-from typing import Final
 from typing import TypeAlias
 from typing import TypeVar
 from uuid import UUID
 
 from kio.schema.errors import ErrorCode
 from kio.static.constants import uuid_zero
+from kio.static.primitive import Interval
 from kio.static.primitive import i8
 from kio.static.primitive import i16
 from kio.static.primitive import i32
@@ -89,18 +89,26 @@ def _write_varint(buffer: Writable, value: int) -> None:
     buffer.write(seven_bit_chunk.to_bytes(1, "little"))
 
 
-unsigned_varint_upper_limit: Final = 2**31 - 1
+def _check_range(value: int, bounds: type[Interval]) -> None:
+    if not isinstance(value, bounds):
+        raise OutOfBoundValue(
+            f"Value {value} is outside the range of {bounds.__name__} "
+            f"({bounds.__low__} to {bounds.__high__})"
+        )
 
 
 def write_unsigned_varint(buffer: Writable, value: uvarint) -> None:
+    _check_range(value, u32)
     _write_varint(buffer, value)
 
 
 def write_unsigned_varlong(buffer: Writable, value: int) -> None:
+    _check_range(value, u64)
     _write_varint(buffer, value)
 
 
 def write_signed_varint(buffer: Writable, value: int) -> None:
+    _check_range(value, i32)
     _write_varint(
         buffer=buffer,
         value=(value << 1) ^ (value >> 31),
@@ -108,6 +116,7 @@ def write_signed_varint(buffer: Writable, value: int) -> None:
 
 
 def write_signed_varlong(buffer: Writable, value: int) -> None:
+    _check_range(value, i64)
     _write_varint(
         buffer=buffer,
         value=(value << 1) ^ (value >> 63),

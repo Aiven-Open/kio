@@ -18,10 +18,14 @@ from kio.static.primitive import i64
 from kio.static.primitive import i64_timedelta_max
 from kio.static.primitive import i64_timedelta_min
 from kio.static.primitive import i64Timedelta
+from kio.static.primitive import svarint
+from kio.static.primitive import svarlong
 from kio.static.primitive import u8
 from kio.static.primitive import u16
 from kio.static.primitive import u32
 from kio.static.primitive import u64
+from kio.static.primitive import uvarint
+from kio.static.primitive import uvarlong
 
 
 class TestInterval:
@@ -162,6 +166,23 @@ class TestI64:
     @given(integers(min_value=high + 1) | integers(max_value=low - 1))
     def test_invalid_value_is_not_instance(self, value: int) -> None:
         assert not isinstance(value, i64)
+
+
+@pytest.mark.parametrize(
+    ("varint_type", "fixed_width_type"),
+    [
+        (uvarint, u32),
+        (svarint, i32),
+        (uvarlong, u64),
+        (svarlong, i64),
+    ],
+)
+def test_varint_type_has_range_of_fixed_width_type(
+    varint_type: type[Interval],
+    fixed_width_type: type[Interval],
+) -> None:
+    assert varint_type.__low__ == fixed_width_type.__low__
+    assert varint_type.__high__ == fixed_width_type.__high__
 
 
 class TestI32Timedelta:

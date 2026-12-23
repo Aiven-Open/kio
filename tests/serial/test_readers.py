@@ -290,6 +290,7 @@ class TestReadUnsignedVarint(BufferUnderflowContract):
             (b"\xb9`", 12345),
             (b"\xb1\xa8\x03", 54321),
             (b"\xff\xff\xff\xff\x07", 2**31 - 1),
+            (b"\xff\xff\xff\xff\x0f", 2**32 - 1),
         ],
     )
     def test_can_read_known_value(
@@ -302,6 +303,63 @@ class TestReadUnsignedVarint(BufferUnderflowContract):
         result, size = self.read(buffer)
         assert result == expected
         assert size == len(byte_value)
+
+    @pytest.mark.parametrize(
+        "byte_value",
+        [
+            b"\x80\x80\x80\x80\x10",  # 2**32
+            b"\xff\xff\xff\xff\x7f",  # 2**35 - 1
+        ],
+    )
+    def test_raises_out_of_bound_value_for_value_exceeding_32_bits(
+        self,
+        buffer: io.BytesIO,
+        byte_value: bytes,
+    ) -> None:
+        buffer.write(byte_value)
+        with pytest.raises(OutOfBoundValue, match=r"^Varint exceeds"):
+            self.read(buffer)
+
+
+class TestReadUnsignedVarlong(BufferUnderflowContract):
+    reader = staticmethod(read_unsigned_varlong)
+    valid_serialization = b"\x00"
+
+    @pytest.mark.parametrize(
+        "byte_value, expected",
+        [
+            (b"\x00", 0),
+            (b"\x7f", 127),
+            (b"\xff\xff\xff\xff\x0f", 2**32 - 1),
+            (b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01", 2**64 - 1),
+        ],
+    )
+    def test_can_read_known_value(
+        self,
+        buffer: io.BytesIO,
+        byte_value: bytes,
+        expected: int,
+    ) -> None:
+        buffer.write(byte_value)
+        result, size = self.read(buffer)
+        assert result == expected
+        assert size == len(byte_value)
+
+    @pytest.mark.parametrize(
+        "byte_value",
+        [
+            b"\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02",  # 2**64
+            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f",  # 2**70 - 1
+        ],
+    )
+    def test_raises_out_of_bound_value_for_value_exceeding_64_bits(
+        self,
+        buffer: io.BytesIO,
+        byte_value: bytes,
+    ) -> None:
+        buffer.write(byte_value)
+        with pytest.raises(OutOfBoundValue, match=r"^Varlong exceeds"):
+            self.read(buffer)
 
 
 class TestReadFloat64(BufferUnderflowContract):
@@ -573,6 +631,10 @@ class TestReadCompactArrayLength:
     def test_returns_value_offset_by_one(self) -> None:
         assert read_compact_array_length(b"\x01", 0) == (0, 1)
 
+    def test_raises_out_of_bound_value_for_length_exceeding_32_bits(self) -> None:
+        with pytest.raises(OutOfBoundValue):
+            read_compact_array_length(b"\x80\x80\x80\x80\x10", 0)
+
 
 class TestReadUUID(BufferUnderflowContract):
     reader = staticmethod(read_uuid)
@@ -608,6 +670,23 @@ class TestCompactArrayReader:
     def test_can_read_primitive_array(self) -> None:
         reader = compact_array_reader(read_int8)
         result, size = reader(b"\x02\x20", 0)
+        assert result == (32,)
+        assert size == 2
+
+    def test_raises_buffer_underflow_for_length_exceeding_buffer(self) -> None:
+        reader = compact_array_reader(read_int8)
+        with pytest.raises(BufferUnderflow, match=r"^Array length 2 exceeds"):
+            reader(b"\x03\x20", 0)
+
+    def test_holds_buffer_export_while_reading_items(self) -> None:
+        view = memoryview(b"\x02\x20")
+
+        def read_item(buffer: Buffer, offset: int) -> SizedResult[i8]:
+            with pytest.raises(BufferError):
+                view.release()
+            return read_int8(buffer, offset)
+
+        result, size = compact_array_reader(read_item)(view, 0)
         assert result == (32,)
         assert size == 2
 
@@ -652,6 +731,23 @@ class TestLegacyArrayReader:
     def test_can_read_primitive_array(self) -> None:
         reader = legacy_array_reader(read_int8)
         result, size = reader(b"\x00\x00\x00\x01\x20", 0)
+        assert result == (32,)
+        assert size == 5
+
+    def test_raises_buffer_underflow_for_length_exceeding_buffer(self) -> None:
+        reader = legacy_array_reader(read_int8)
+        with pytest.raises(BufferUnderflow, match=r"^Array length 2 exceeds"):
+            reader(b"\x00\x00\x00\x02\x20", 0)
+
+    def test_holds_buffer_export_while_reading_items(self) -> None:
+        view = memoryview(b"\x00\x00\x00\x01\x20")
+
+        def read_item(buffer: Buffer, offset: int) -> SizedResult[i8]:
+            with pytest.raises(BufferError):
+                view.release()
+            return read_int8(buffer, offset)
+
+        result, size = legacy_array_reader(read_item)(view, 0)
         assert result == (32,)
         assert size == 5
 
@@ -809,6 +905,22 @@ class TestReadNullableDatetimeI64:
     def test_raises_out_of_bound_value_for_negative_values(self) -> None:
         with pytest.raises(OutOfBoundValue):
             read_nullable_datetime_i64(struct.pack(">q", -2), 0)
+
+
+class TestInputBuffer:
+    @pytest.mark.parametrize(
+        "buffer",
+        [
+            pytest.param(memoryview(bytes(range(8)))[::-1], id="reversed"),
+            pytest.param(memoryview(bytes(range(16)))[::2], id="strided"),
+        ],
+    )
+    def test_raises_value_error_for_non_contiguous_buffer(
+        self,
+        buffer: memoryview,
+    ) -> None:
+        with pytest.raises(ValueError, match=r"^Received non-contiguous byte buffer"):
+            read_uint64(buffer, 0)
 
 
 def _typecheck_reader_return_types(
