@@ -1,4 +1,5 @@
 import datetime
+import gc
 import tracemalloc
 
 from io import BytesIO
@@ -11,11 +12,13 @@ from kio.records.readers import read_batch
 from kio.records.readers import read_header
 from kio.records.readers import read_record
 from kio.records.readers import read_signed_compact_string_as_bytes_nullable
+from kio.records.schema import NewRecordBatch
 from kio.records.schema import Record
 from kio.records.schema import RecordBatch
 from kio.records.schema import RecordHeader
-from kio.records.writers import write_batch
+from kio.records.writers import write_new_batch
 from kio.serial.errors import BufferUnderflow
+from kio.serial.errors import OutOfBoundValue
 from kio.serial.writers import write_int8
 from kio.serial.writers import write_int16
 from kio.serial.writers import write_int32
@@ -130,6 +133,125 @@ class TestReadRecord:
         ):
             read_record(buffer.getvalue(), i64(0), i64(0), 0)
 
+    @pytest.mark.parametrize(
+        ("base_timestamp", "timestamp_delta"),
+        ((-1, 0), (0, -1), (5, -6)),
+    )
+    def test_raises_out_of_bound_value_for_negative_timestamp(
+        self,
+        buffer: BytesIO,
+        base_timestamp: int,
+        timestamp_delta: int,
+    ) -> None:
+        # record length
+        write_signed_varint(buffer, 6)
+        # attributes
+        write_int8(buffer, i8(0))
+        # timestamp delta
+        write_signed_varlong(buffer, timestamp_delta)
+        # offset delta
+        write_signed_varint(buffer, 0)
+        # key
+        write_signed_varint(buffer, -1)
+        # value
+        write_signed_varint(buffer, -1)
+        # header count
+        write_signed_varint(buffer, 0)
+
+        with pytest.raises(
+            OutOfBoundValue,
+            match=r"^Cannot parse negative timestamp$",
+        ):
+            read_record(buffer.getvalue(), i64(base_timestamp), i64(0), 0)
+
+    def test_raises_value_error_for_negative_header_count(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        # record length
+        write_signed_varint(buffer, 6)
+        # attributes
+        write_int8(buffer, i8(0))
+        # timestamp delta
+        write_signed_varlong(buffer, 0)
+        # offset delta
+        write_signed_varint(buffer, 0)
+        # key
+        write_signed_varint(buffer, -1)
+        # value
+        write_signed_varint(buffer, -1)
+        # header count
+        write_signed_varint(buffer, -1)
+
+        with pytest.raises(
+            ValueError,
+            match=r"^Invalid header count: -1$",
+        ):
+            read_record(buffer.getvalue(), i64(0), i64(0), 0)
+
+    def test_raises_out_of_bound_value_for_offset_past_i64(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        # record length
+        write_signed_varint(buffer, 6)
+        # attributes
+        write_int8(buffer, i8(0))
+        # timestamp delta
+        write_signed_varlong(buffer, 0)
+        # offset delta
+        write_signed_varint(buffer, 1)
+        # key
+        write_signed_varint(buffer, -1)
+        # value
+        write_signed_varint(buffer, -1)
+        # header count
+        write_signed_varint(buffer, 0)
+
+        with pytest.raises(
+            OutOfBoundValue,
+            match=r"^Record offset exceeds the range of a 64-bit signed integer$",
+        ):
+            read_record(buffer.getvalue(), i64(0), i64(i64.__high__), 0)
+
+
+def write_raw_batch(
+    buffer: BytesIO,
+    record_count: int,
+    records_data: bytes,
+) -> None:
+    with BytesIO() as checksummed:
+        # attributes
+        write_int16(checksummed, i16(0))
+        # last offset delta
+        write_int32(checksummed, i32(0))
+        # base timestamp
+        write_int64(checksummed, i64(0))
+        # max timestamp
+        write_int64(checksummed, i64(0))
+        # producer id
+        write_int64(checksummed, i64(-1))
+        # producer epoch
+        write_int16(checksummed, i16(-1))
+        # base sequence
+        write_int32(checksummed, i32(-1))
+        write_int32(checksummed, i32(record_count))
+        checksummed.write(records_data)
+        checksummed_data = checksummed.getvalue()
+
+    # base offset
+    write_int64(buffer, i64(0))
+    # batch length, covering partition leader epoch, magic byte, crc, and the
+    # checksummed data
+    write_int32(buffer, i32(9 + len(checksummed_data)))
+    # partition leader epoch
+    write_int32(buffer, i32(0))
+    # magic byte value
+    write_int8(buffer, RecordBatch.magic)
+    # crc
+    write_uint32(buffer, u32(crc32c(checksummed_data)))
+    buffer.write(checksummed_data)
+
 
 class TestReadBatch:
     def test_can_read_record_batches(self) -> None:
@@ -150,7 +272,7 @@ class TestReadBatch:
         (record,) = batch.records
         assert record.attributes == 0
         assert record.timestamp == datetime.datetime(
-            2017, 8, 20, 11, 50, 38, tzinfo=datetime.UTC
+            2017, 8, 20, 11, 50, 38, 908000, tzinfo=datetime.UTC
         )
         assert record.offset == 0
         assert record.key is None
@@ -173,7 +295,7 @@ class TestReadBatch:
         first_record, second_record = batch.records
         assert first_record.attributes == 0
         assert first_record.timestamp == datetime.datetime(
-            2017, 8, 20, 11, 52, 39, tzinfo=datetime.UTC
+            2017, 8, 20, 11, 52, 39, 532000, tzinfo=datetime.UTC
         )
         assert first_record.offset == 1
         assert first_record.key is None
@@ -181,7 +303,7 @@ class TestReadBatch:
         assert first_record.headers == ()
         assert second_record.attributes == 0
         assert second_record.timestamp == datetime.datetime(
-            2017, 8, 20, 11, 52, 39, tzinfo=datetime.UTC
+            2017, 8, 20, 11, 52, 39, 700000, tzinfo=datetime.UTC
         )
         assert second_record.offset == 2
         assert second_record.key is None
@@ -204,7 +326,7 @@ class TestReadBatch:
         (record,) = batch.records
         assert record.attributes == 0
         assert record.timestamp == datetime.datetime(
-            2017, 8, 20, 11, 52, 42, tzinfo=datetime.UTC
+            2017, 8, 20, 11, 52, 42, 141000, tzinfo=datetime.UTC
         )
         assert record.offset == 3
         assert record.key is None
@@ -227,7 +349,7 @@ class TestReadBatch:
         (record,) = batch.records
         assert record.attributes == 0
         assert record.timestamp == datetime.datetime(
-            2018, 8, 29, 12, 44, 44, tzinfo=datetime.UTC
+            2018, 8, 29, 12, 44, 44, 353000, tzinfo=datetime.UTC
         )
         assert record.offset == 0
         assert record.key is None
@@ -235,6 +357,17 @@ class TestReadBatch:
         (header,) = record.headers
         assert header.key == b"hkey"
         assert header.value == b"hval"
+
+    def test_leaves_batch_untracked(self) -> None:
+        batch, _ = read_batch(b"".join(record_batch_data_v2), 71 + 76 + 71)
+
+        (record,) = batch.records
+        (header,) = record.headers
+        assert not gc.is_tracked(batch)
+        assert not gc.is_tracked(batch.records)
+        assert not gc.is_tracked(record)
+        assert not gc.is_tracked(record.headers)
+        assert not gc.is_tracked(header)
 
     def test_raises_value_error_for_unrecognized_magic_byte(
         self,
@@ -277,33 +410,28 @@ class TestReadBatch:
         ):
             read_batch(buffer.getvalue(), 0)
 
-    def test_raises_value_error_for_timestamp_larger_than_max(
+    @pytest.mark.parametrize("codec", range(1, 5))
+    def test_raises_value_error_for_compressed_batch(
         self,
         buffer: BytesIO,
+        codec: int,
     ) -> None:
-        write_batch(
+        write_new_batch(
             buffer,
-            RecordBatch(
-                base_offset=i64(0),
-                batch_length=i32(60),
-                partition_leader_epoch=i16(0),
-                crc=u32(3388129145),
-                attributes=i16(0),
-                last_offset_delta=i32(0),
-                base_timestamp=i64(0),
-                max_timestamp=i64(0),
-                producer_id=i64(0),
-                producer_epoch=i16(0),
-                base_sequence=i32(0),
+            NewRecordBatch(
+                producer_id=i64(-1),
+                producer_epoch=i16(-1),
+                base_sequence=i32(-1),
+                attributes=i16(codec),
                 records=(
                     Record(
                         attributes=i8(0),
                         timestamp=TZAwareMicros.parse(
-                            datetime.datetime(1970, 1, 1, 1, tzinfo=datetime.UTC)
+                            datetime.datetime(2017, 8, 20, tzinfo=datetime.UTC)
                         ),
                         offset=i64(0),
                         key=None,
-                        value=None,
+                        value=b"123",
                         headers=(),
                     ),
                 ),
@@ -312,7 +440,7 @@ class TestReadBatch:
 
         with pytest.raises(
             ValueError,
-            match=r"^Record has timestamp larger than batch max timestamp$",
+            match=r"^Compressed record batches are not supported$",
         ):
             read_batch(buffer.getvalue(), 0)
 
@@ -320,39 +448,8 @@ class TestReadBatch:
         self,
         buffer: BytesIO,
     ) -> None:
-        with BytesIO() as checksummed:
-            # attributes
-            write_int16(checksummed, i16(0))
-            # last offset delta
-            write_int32(checksummed, i32(0))
-            # base timestamp
-            write_int64(checksummed, i64(0))
-            # max timestamp
-            write_int64(checksummed, i64(0))
-            # producer id
-            write_int64(checksummed, i64(-1))
-            # producer epoch
-            write_int16(checksummed, i16(-1))
-            # base sequence
-            write_int32(checksummed, i32(-1))
-            # record count
-            write_int32(checksummed, i32(0))
-            # trailing byte not accounted for by any record
-            write_int8(checksummed, i8(0))
-            checksummed_data = checksummed.getvalue()
-
-        # base offset
-        write_int64(buffer, i64(0))
-        # batch length, covering partition leader epoch, magic byte, crc, and the
-        # checksummed data
-        write_int32(buffer, i32(9 + len(checksummed_data)))
-        # partition leader epoch
-        write_int32(buffer, i32(0))
-        # magic byte value
-        write_int8(buffer, RecordBatch.magic)
-        # crc
-        write_uint32(buffer, u32(crc32c(checksummed_data)))
-        buffer.write(checksummed_data)
+        # A trailing byte not accounted for by any record.
+        write_raw_batch(buffer, record_count=0, records_data=b"\x00")
 
         with pytest.raises(
             ValueError,
@@ -362,3 +459,39 @@ class TestReadBatch:
             ),
         ):
             read_batch(buffer.getvalue(), 0)
+
+    def test_raises_value_error_for_negative_record_count(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        write_raw_batch(buffer, record_count=-1, records_data=b"")
+
+        with pytest.raises(
+            ValueError,
+            match=r"^Invalid record count: -1$",
+        ):
+            read_batch(buffer.getvalue(), 0)
+
+    def test_raises_value_error_for_negative_batch_length(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        # base offset
+        write_int64(buffer, i64(0))
+        # batch length
+        write_int32(buffer, i32(-1))
+
+        with pytest.raises(
+            ValueError,
+            match=r"^Invalid record batch length: -1$",
+        ):
+            read_batch(buffer.getvalue(), 0)
+
+    def test_raises_buffer_underflow_for_truncated_batch(
+        self,
+        buffer: BytesIO,
+    ) -> None:
+        write_raw_batch(buffer, record_count=0, records_data=b"")
+
+        with pytest.raises(BufferUnderflow, match=r"^Buffer is exhausted$"):
+            read_batch(buffer.getvalue()[:-1], 0)

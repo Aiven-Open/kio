@@ -34,6 +34,8 @@ class Record:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RecordBatch:
     magic: ClassVar = i8(2)
+    # The attribute bits that hold the codec the records are compressed with.
+    compression_codec_mask: ClassVar = 0b111
 
     base_offset: i64
     batch_length: i32
