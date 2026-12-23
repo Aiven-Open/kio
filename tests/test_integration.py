@@ -16,6 +16,12 @@ import pytest
 
 from typing_extensions import Buffer
 
+from kio.records.readers import read_batch
+from kio.records.schema import NewRecordBatch
+from kio.records.schema import Record
+from kio.records.schema import RecordBatch
+from kio.records.schema import RecordHeader
+from kio.records.writers import write_new_batch
 from kio.schema.api_versions.v2 import request as api_versions_v2_request
 from kio.schema.api_versions.v2 import response as api_versions_v2_response
 from kio.schema.api_versions.v3 import request as api_versions_v3_request
@@ -23,6 +29,7 @@ from kio.schema.api_versions.v3 import response as api_versions_v3_response
 from kio.schema.create_topics.v7 import CreateTopicsRequest
 from kio.schema.create_topics.v7 import CreateTopicsResponse
 from kio.schema.create_topics.v7.request import CreatableTopic
+from kio.schema.create_topics.v7.request import CreatableTopicConfig
 from kio.schema.create_topics.v7.response import CreatableTopicResult
 from kio.schema.delete_topics.v6 import DeleteTopicsRequest
 from kio.schema.delete_topics.v6 import DeleteTopicsResponse
@@ -54,6 +61,8 @@ from kio.serial.readers import read_int32
 from kio.serial.writers import Writable
 from kio.serial.writers import write_int32
 from kio.static.constants import uuid_zero
+from kio.static.primitive import Records
+from kio.static.primitive import TZAwareMicros
 from kio.static.primitive import i8
 from kio.static.primitive import i16
 from kio.static.primitive import i32
@@ -64,6 +73,7 @@ from kio.static.protocol import ResponsePayload
 
 from . import fixtures
 from .read import read
+from .records.fixtures import codec_ids
 
 pytestmark = pytest.mark.integration
 
@@ -411,7 +421,10 @@ async def delete_topic(topic_name: TopicName) -> DeleteTopicsResponse:
     )
 
 
-async def create_topic(topic_name: TopicName) -> CreateTopicsResponse:
+async def create_topic(
+    topic_name: TopicName,
+    configs: tuple[CreatableTopicConfig, ...] = (),
+) -> CreateTopicsResponse:
     timeout: i32Timedelta = datetime.timedelta(seconds=1)  # type: ignore[assignment]
     return await make_request(
         request=CreateTopicsRequest(
@@ -421,7 +434,7 @@ async def create_topic(topic_name: TopicName) -> CreateTopicsResponse:
                     num_partitions=i32(3),
                     replication_factor=i16(1),
                     assignments=(),
-                    configs=(),
+                    configs=configs,
                 ),
             ),
             timeout=timeout,
@@ -667,3 +680,117 @@ async def test_produce_consume() -> None:
     # Compare record batch excluding baseOffset, batchLength, and partitionLeaderEpoch.
     assert fetch_partition.records is not None
     assert fetch_partition.records[16:] == fixtures.record_batch_data_v2[0][16:]
+
+
+async def recreate_topic(
+    topic_name: TopicName,
+    configs: tuple[CreatableTopicConfig, ...],
+) -> CreatableTopicResult:
+    await delete_topic(topic_name)
+    create_topics_response = await create_topic(topic_name, configs)
+    (created_topic,) = create_topics_response.topics
+    assert created_topic.error_code is ErrorCode.none
+    await wait_for_partition_leaders(created_topic)
+    return created_topic
+
+
+async def produce(topic: CreatableTopicResult, records: Records) -> None:
+    produce_response = await make_request(
+        ProduceRequest(
+            transactional_id=None,
+            acks=i16(1),
+            timeout=i32Timedelta.parse(datetime.timedelta(seconds=1)),
+            topic_data=(
+                TopicProduceData(
+                    name=topic.name,
+                    partition_data=(
+                        PartitionProduceData(index=i32(0), records=records),
+                    ),
+                ),
+            ),
+        ),
+        ProduceResponse,
+    )
+    (topic_response,) = produce_response.responses
+    (partition_response,) = topic_response.partition_responses
+    assert partition_response.error_code is ErrorCode.none
+
+
+async def fetch(topic: CreatableTopicResult) -> Records:
+    fetch_response = await make_request(
+        FetchRequest(
+            max_wait=i32Timedelta.parse(datetime.timedelta(seconds=10)),
+            min_bytes=i32(0),
+            isolation_level=i8(1),
+            topics=(
+                FetchTopic(
+                    topic_id=topic.topic_id,
+                    partitions=(
+                        FetchPartition(
+                            partition=i32(0),
+                            fetch_offset=i64(0),
+                            partition_max_bytes=i32(104_857_600),
+                        ),
+                    ),
+                ),
+            ),
+            forgotten_topics_data=(),
+        ),
+        FetchResponse,
+    )
+    (topic_response,) = fetch_response.responses
+    (partition_response,) = topic_response.partitions
+    assert partition_response.error_code is ErrorCode.none
+    assert partition_response.records is not None
+    return partition_response.records
+
+
+# The values are long enough for Kafka to split them across several snappy and LZ4
+# blocks.
+compressible_records: Final = tuple(
+    Record(
+        attributes=i8(0),
+        timestamp=TZAwareMicros.parse(
+            datetime.datetime(2026, 12, 23, offset, tzinfo=datetime.UTC)
+        ),
+        offset=i64(offset),
+        key=f"key-{offset}".encode(),
+        value=bytes(range(256)) * 400,
+        headers=(RecordHeader(key=b"offset", value=str(offset).encode()),),
+    )
+    for offset in range(3)
+)
+
+
+def encode_new_batch(records: tuple[Record, ...], attributes: i16) -> Records:
+    with io.BytesIO() as buffer:
+        write_new_batch(
+            buffer,
+            NewRecordBatch(
+                producer_id=i64(-1),
+                producer_epoch=i16(-1),
+                base_sequence=i32(-1),
+                attributes=attributes,
+                records=records,
+            ),
+        )
+        return Records.parse(buffer.getvalue())
+
+
+@pytest.mark.parametrize(("codec_name", "codec_id"), codec_ids.items())
+async def test_reads_batches_that_kafka_compresses(
+    codec_name: str,
+    codec_id: int,
+) -> None:
+    topic = await recreate_topic(
+        TopicName(f"le-topic-kafka-compressed-{codec_name}"),
+        (CreatableTopicConfig(name="compression.type", value=codec_name),),
+    )
+    await produce(topic, encode_new_batch(compressible_records, i16(0)))
+
+    records = await fetch(topic)
+    batch, size = read_batch(records, 0)
+
+    assert size == len(records)
+    assert batch.attributes & RecordBatch.compression_codec_mask == codec_id
+    assert batch.records == compressible_records

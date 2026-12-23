@@ -1,5 +1,6 @@
 use pyo3::prelude::*;
 
+mod compression;
 mod cursor;
 mod datetime;
 mod entity;
