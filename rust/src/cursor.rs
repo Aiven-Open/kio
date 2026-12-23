@@ -1,6 +1,6 @@
 use pyo3::prelude::*;
 
-use crate::readers::SizedResult;
+use crate::readers::{SizedResult, error_buffer_exhausted};
 
 /// Reads values from `data` one after another, as a message's layout prescribes.
 pub(crate) struct Cursor<'data> {
@@ -45,5 +45,13 @@ impl<'data> Cursor<'data> {
             values.push(self.read(&mut reader)?);
         }
         Ok(values)
+    }
+
+    pub(crate) fn skip(&mut self, size: usize) -> PyResult<()> {
+        if self.remaining().len() < size {
+            return error_buffer_exhausted();
+        }
+        self.position += size;
+        Ok(())
     }
 }
