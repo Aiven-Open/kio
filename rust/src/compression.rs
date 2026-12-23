@@ -4,20 +4,30 @@
 //! <https://kafka.apache.org/documentation/#compression>
 
 use std::fmt;
-use std::io::Read;
+use std::io::{self, Read, Write};
 
+use flate2::Compression;
 use flate2::read::MultiGzDecoder;
-use lz4_flex::frame::FrameDecoder;
+use flate2::write::GzEncoder;
+use lz4_flex::frame::{BlockMode, BlockSize, FrameDecoder, FrameEncoder, FrameInfo};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::records::COMPRESSION_CODEC_MASK;
+use crate::writers::{narrow, write_int32};
 
 /// The magic that snappy-java's stream format starts with.
 const SNAPPY_JAVA_MAGIC: &[u8; 8] = b"\x82SNAPPY\x00";
 /// The size of the magic, followed by the format's version and the oldest version that
 /// can read it.
 const SNAPPY_JAVA_HEADER_SIZE: usize = 16;
+/// The size of the blocks that snappy-java's `SnappyOutputStream`, which Kafka writes
+/// snappy with, compresses its input in.
+const SNAPPY_JAVA_BLOCK_SIZE: usize = 32 * 1024;
+/// Kafka's default gzip level, `Deflater.DEFAULT_COMPRESSION`, which zlib takes as 6.
+const GZIP_LEVEL: u32 = 6;
+/// Kafka's default zstd level.
+const ZSTD_LEVEL: i32 = 3;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Codec {
@@ -161,5 +171,46 @@ pub(crate) fn decompress(codec: Codec, compressed: &[u8], limit: usize) -> PyRes
             Ok(decoder) => read_to_end_within(codec, decoder, limit),
             Err(error) => error_invalid_data(codec, error),
         },
+    }
+}
+
+fn compress_gzip(data: &[u8]) -> io::Result<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(GZIP_LEVEL));
+    encoder.write_all(data)?;
+    encoder.finish()
+}
+
+fn compress_snappy_java(data: &[u8]) -> PyResult<Vec<u8>> {
+    let mut encoder = snap::raw::Encoder::new();
+    let mut output = SNAPPY_JAVA_MAGIC.to_vec();
+    // The format's version, and the oldest version that can read it.
+    write_int32(&mut output, 1);
+    write_int32(&mut output, 1);
+    for chunk in data.chunks(SNAPPY_JAVA_BLOCK_SIZE) {
+        let block = encoder.compress_vec(chunk).map_err(io::Error::from)?;
+        write_int32(&mut output, narrow(block.len())?);
+        output.extend_from_slice(&block);
+    }
+    Ok(output)
+}
+
+/// Kafka's reader requires independent blocks, and Kafka's writer writes blocks of up
+/// to 64 KB, without checksums.
+fn compress_lz4(data: &[u8]) -> io::Result<Vec<u8>> {
+    let frame_info = FrameInfo::new()
+        .block_size(BlockSize::Max64KB)
+        .block_mode(BlockMode::Independent);
+    let mut encoder = FrameEncoder::with_frame_info(frame_info, Vec::new());
+    encoder.write_all(data)?;
+    Ok(encoder.finish()?)
+}
+
+/// Compress the records of a batch in the framing that Kafka's clients write.
+pub(crate) fn compress(codec: Codec, data: &[u8]) -> PyResult<Vec<u8>> {
+    match codec {
+        Codec::Gzip => Ok(compress_gzip(data)?),
+        Codec::Snappy => compress_snappy_java(data),
+        Codec::Lz4 => Ok(compress_lz4(data)?),
+        Codec::Zstd => Ok(zstd::bulk::compress(data, ZSTD_LEVEL)?),
     }
 }
