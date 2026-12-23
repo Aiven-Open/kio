@@ -6,7 +6,13 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
+    groups:
+      batch:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: monthly
+    groups:
+      batch:
+        patterns: ["*"]
