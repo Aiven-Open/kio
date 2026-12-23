@@ -1,24 +1,46 @@
-//! Construct `uuid.UUID` from 16-byte wire values without allocating `PyBytes`.
+//! Construct `uuid.UUID` from 16-byte wire values without running Python code.
 
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::PyModule;
+use pyo3::types::{PyModule, PyType};
 
-static UUID_CACHE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+use crate::instance;
 
-fn uuid_class(py: Python<'_>) -> PyResult<Py<PyAny>> {
-    Ok(UUID_CACHE
-        .get_or_try_init(py, || {
-            PyModule::import(py, "uuid")?
-                .getattr("UUID")
-                .map(|bound| bound.unbind())
-        })?
-        .clone_ref(py))
+struct UuidClass {
+    class: Py<PyType>,
+    /// `SafeUUID.unknown`, which `uuid.UUID` assigns to `is_safe` by default.
+    unknown_safety: Py<PyAny>,
 }
 
+static UUID_CLASS: PyOnceLock<UuidClass> = PyOnceLock::new();
+
+fn uuid_class(py: Python<'_>) -> PyResult<&UuidClass> {
+    UUID_CLASS.get_or_try_init(py, || {
+        let module = PyModule::import(py, "uuid")?;
+        let safety = module.getattr("SafeUUID")?;
+        Ok(UuidClass {
+            class: module.getattr("UUID")?.cast_into::<PyType>()?.unbind(),
+            unknown_safety: safety.getattr("unknown")?.unbind(),
+        })
+    })
+}
+
+/// Build a UUID as `UUID._from_int` does. Calling `uuid.UUID` would run Python code,
+/// and with it any pending garbage collection, in the middle of parsing a message.
 pub(crate) fn uuid_from_bytes(py: Python<'_>, bytes: &[u8; 16]) -> PyResult<Py<PyAny>> {
-    let int = u128::from_be_bytes(*bytes);
-    uuid_class(py)?.call1(py, (py.None(), py.None(), py.None(), py.None(), int))
+    let uuid_class = uuid_class(py)?;
+    let uuid = instance::allocate(uuid_class.class.bind(py))?;
+    // Like a frozen dataclass without a __dict__, a UUID raises on attribute writes.
+    instance::untrack(&uuid);
+    let int = u128::from_be_bytes(*bytes).into_pyobject(py)?;
+    instance::set_slot(&uuid, intern!(py, "int"), int.as_any())?;
+    instance::set_slot(
+        &uuid,
+        intern!(py, "is_safe"),
+        uuid_class.unknown_safety.bind(py),
+    )?;
+    Ok(uuid.unbind())
 }
 
 #[cfg(test)]
@@ -36,8 +58,15 @@ mod tests {
     }
 
     fn assert_eq_uuid_from_bytes(py: Python<'_>, parsed: &Bound<'_, PyAny>, bytes: [u8; 16]) {
-        let code = CString::new("import uuid; assert parsed == uuid.UUID(bytes=wire_bytes)")
-            .expect("test code should not contain nul bytes");
+        let code = CString::new(
+            "import gc, uuid\n\
+             expected = uuid.UUID(bytes=wire_bytes)\n\
+             assert type(parsed) is uuid.UUID\n\
+             assert parsed == expected\n\
+             assert parsed.is_safe is expected.is_safe\n\
+             assert not gc.is_tracked(parsed)\n",
+        )
+        .expect("test code should not contain nul bytes");
         let locals = PyDict::new(py);
         locals.set_item("parsed", parsed).expect("locals setup");
         locals

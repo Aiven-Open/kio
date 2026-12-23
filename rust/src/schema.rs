@@ -5,6 +5,13 @@
 //! parse loop never needs a wrapping callable: every `PrimitiveKind` variant already
 //! produces the right Python type directly (plain `int`, `str`, `bytes`, `uuid.UUID`,
 //! `ErrorCode`, …).
+//!
+//! Parsing must not run Python code, such as a Python-level `__init__`. Besides being
+//! slow in itself, running Python code is when a garbage collection that allocations
+//! have scheduled gets to run, so a Python call per value would collect garbage
+//! repeatedly while a large message is parsed. When parsing runs no Python code, a
+//! message is collected at most once, after the reader returns. Entities, `uuid.UUID`
+//! and `datetime` values are therefore built through the C API.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -14,6 +21,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyString, PyTuple, PyType};
 
+use crate::instance;
 use crate::py_imports;
 use crate::readers::{
     self, bound_array_length, instantiate_timedelta, instantiate_uuid,
@@ -233,6 +241,15 @@ fn read_primitive(
     Ok((value.unbind(), size))
 }
 
+fn array_tuple(py: Python<'_>, items: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+    let tuple = PyTuple::new(py, items)?.into_any();
+    // The items are entities, which are untracked, or primitive values. Those hold no
+    // references, except UUIDs, which are immutable, and ErrorCode members, which
+    // their class keeps reachable, such that no cycle through one is ever garbage.
+    instance::untrack(&tuple);
+    Ok(tuple.unbind())
+}
+
 /// Read the field described by `schema` from `data` starting at byte offset `cursor`.
 /// Returns `(value, bytes_consumed)`.  `data` is the full input slice acquired once at the
 /// call-site entry point; `cursor` is an absolute position within it.
@@ -257,8 +274,7 @@ pub(crate) fn read_field(
                 items.push(item);
                 pos += sz;
             }
-            let tuple = PyTuple::new(py, items)?;
-            Ok((tuple.into_any().into(), pos))
+            Ok((array_tuple(py, items)?, pos))
         }
         FieldSchema::LegacyArray(inner) => {
             let (length_i32, mut pos) = internal_read_int32(slice_from(data, cursor))?;
@@ -275,8 +291,7 @@ pub(crate) fn read_field(
                 items.push(item);
                 pos += sz;
             }
-            let tuple = PyTuple::new(py, items)?;
-            Ok((tuple.into_any().into(), pos))
+            Ok((array_tuple(py, items)?, pos))
         }
     }
 }
@@ -307,35 +322,19 @@ pub(crate) fn parse_entity(
     // with no __post_init__, so PyObject_GenericSetAttr writes the same
     // member_descriptor slots that __init__ would have written, without the
     // overhead of dict creation, dict lookup, and Python function dispatch.
-    // Slot memory is zeroed by PyType_GenericAlloc; NULL slots are safe for GC
-    // traversal (Py_VISIT skips NULL), so partial initialisation during parsing is
-    // safe even if a GC cycle runs between attribute writes.
-    let obj = unsafe {
-        let tp = schema.entity_type.as_ptr() as *mut pyo3::ffi::PyTypeObject;
-        let raw = pyo3::ffi::PyType_GenericAlloc(tp, 0);
-        if raw.is_null() {
-            return Err(pyo3::PyErr::fetch(py));
-        }
-        Bound::from_owned_ptr(py, raw)
-    };
+    let obj = instance::allocate(schema.entity_type.bind(py))?;
+    // entity_reader requires frozen dataclasses without a __dict__, which nothing but
+    // object.__setattr__ can put in a reference cycle.
+    instance::untrack(&obj);
 
     for (py_name, field_schema) in &schema.field_schemas {
         let (val, sz) = read_field(py, field_schema, data, cursor)?;
-        unsafe {
-            if pyo3::ffi::PyObject_GenericSetAttr(
-                obj.as_ptr(),
-                py_name.bind(py).as_ptr(),
-                val.as_ptr(),
-            ) < 0
-            {
-                return Err(pyo3::PyErr::fetch(py));
-            }
-        }
+        instance::set_slot(&obj, py_name.bind(py), val.bind(py))?;
         cursor += sz;
     }
 
     if !schema.flexible {
-        return Ok((obj.into_any().unbind(), cursor - base));
+        return Ok((obj.unbind(), cursor - base));
     }
 
     let (num_tagged, nsize) = readers::internal_read_unsigned_varint(slice_from(data, cursor))?;
@@ -371,19 +370,10 @@ pub(crate) fn parse_entity(
             Some(v) => v.into_bound(py).into_any(),
             None => implicit_default.bind(py).to_owned(),
         };
-        unsafe {
-            if pyo3::ffi::PyObject_GenericSetAttr(
-                obj.as_ptr(),
-                py_name.bind(py).as_ptr(),
-                val.as_ptr(),
-            ) < 0
-            {
-                return Err(pyo3::PyErr::fetch(py));
-            }
-        }
+        instance::set_slot(&obj, py_name.bind(py), &val)?;
     }
 
-    Ok((obj.into_any().unbind(), cursor - base))
+    Ok((obj.unbind(), cursor - base))
 }
 
 fn primitive_kind_from_kafka(
