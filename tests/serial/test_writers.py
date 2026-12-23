@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from dataclasses import field
 from typing import ClassVar
+from typing import Final
 from typing import Generic
 from typing import TypeVar
 from typing import cast
@@ -55,6 +56,8 @@ from kio.static.primitive import i64Timedelta
 from kio.static.primitive import uvarint
 
 _I_contra = TypeVar("_I_contra", bound=int, contravariant=True)
+
+epoch: Final = datetime.datetime.fromtimestamp(0, datetime.UTC)
 
 
 class IntWriterContract(Generic[_I_contra]):
@@ -614,7 +617,7 @@ class TestWriteDatetimeI64:
                 b"\x00\x00\x01\x8f\xbf.\xb3\xa0",
             ),
             (
-                datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC),
+                epoch,
                 b"\x00\x00\x00\x00\x00\x00\x00\x00",
             ),
             (
@@ -648,6 +651,15 @@ class TestWriteDatetimeI64:
         with pytest.raises(TypeError, match=r"offset-naive and offset-aware"):
             write_datetime_i64(buffer, datetime.datetime(2024, 5, 28, 12, 31))
 
+    def test_raises_out_of_bound_value_for_datetime_before_epoch(
+        self,
+        buffer: io.BytesIO,
+    ) -> None:
+        value = epoch - datetime.timedelta(microseconds=1)
+        with pytest.raises(OutOfBoundValue, match=r"^Cannot write negative timestamp$"):
+            write_datetime_i64(buffer, value)
+        assert buffer.getvalue() == b""
+
 
 class TestWriteNullableDatetimeI64:
     @pytest.mark.parametrize(
@@ -659,7 +671,7 @@ class TestWriteNullableDatetimeI64:
                 b"\x00\x00\x01\x8f\xbf.\xb3\xa0",
             ),
             (
-                datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC),
+                epoch,
                 b"\x00\x00\x00\x00\x00\x00\x00\x00",
             ),
         ),
@@ -673,3 +685,12 @@ class TestWriteNullableDatetimeI64:
         write_nullable_datetime_i64(buffer, value)
         buffer.seek(0)
         assert buffer.read(8) == expected_bytes
+
+    def test_raises_out_of_bound_value_for_datetime_before_epoch(
+        self,
+        buffer: io.BytesIO,
+    ) -> None:
+        value = epoch - datetime.timedelta(microseconds=1)
+        with pytest.raises(OutOfBoundValue, match=r"^Cannot write negative timestamp$"):
+            write_nullable_datetime_i64(buffer, value)
+        assert buffer.getvalue() == b""
