@@ -2,7 +2,8 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDateTime, PyDelta, PyTzInfo};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDateTime, PyDelta, PyDeltaAccess, PyTzInfo};
 
 const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
 const MICROSECONDS_PER_DAY: i64 = 86_400 * MICROSECONDS_PER_SECOND;
@@ -80,6 +81,25 @@ pub(crate) fn datetime_from_timestamp_milliseconds(
     )?
     .into_any()
     .unbind())
+}
+
+static EPOCH: PyOnceLock<Py<PyDateTime>> = PyOnceLock::new();
+
+/// The milliseconds from the Unix epoch to `datetime`, rounded down, as
+/// `(datetime - epoch) // timedelta(milliseconds=1)` counts them. The subtraction
+/// leaves the UTC offset to `datetime.__sub__`, since a `tzinfo` can be arbitrary
+/// Python code. When `datetime` shares the epoch's `tzinfo`, as UTC timestamps do,
+/// CPython skips the offsets altogether.
+pub(crate) fn timestamp_milliseconds(datetime: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let py = datetime.py();
+    let epoch = EPOCH.get_or_try_init(py, || -> PyResult<_> {
+        let utc = PyTzInfo::utc(py)?;
+        Ok(PyDateTime::new(py, 1970, 1, 1, 0, 0, 0, 0, Some(&utc))?.unbind())
+    })?;
+    let delta = datetime.sub(epoch.bind(py))?.cast_into::<PyDelta>()?;
+    Ok(i64::from(delta.get_days()) * MILLISECONDS_PER_DAY
+        + i64::from(delta.get_seconds()) * 1_000
+        + i64::from(delta.get_microseconds()) / 1_000)
 }
 
 #[cfg(test)]

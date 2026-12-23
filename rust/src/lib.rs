@@ -7,9 +7,11 @@ mod instance;
 mod parse;
 mod py_imports;
 mod readers;
+mod record_writers;
 mod records;
 mod schema;
 mod uuid;
+mod writers;
 
 #[pymodule]
 mod _kio_native {
@@ -85,6 +87,16 @@ mod _kio_native {
     use crate::readers::read_uuid;
     #[pymodule_export]
     use crate::readers::tz_aware_from_i64;
+    #[pymodule_export]
+    use crate::record_writers::write_header;
+    #[pymodule_export]
+    use crate::record_writers::write_new_batch;
+    #[pymodule_export]
+    use crate::record_writers::write_prepared_batch;
+    #[pymodule_export]
+    use crate::record_writers::write_record;
+    #[pymodule_export]
+    use crate::record_writers::write_signed_compact_bytes;
     #[pymodule_export]
     use crate::records::read_batch;
     #[pymodule_export]

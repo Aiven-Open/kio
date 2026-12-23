@@ -1,4 +1,5 @@
 from dataclasses import Field
+from typing import IO
 from typing import Literal
 from typing import TypeVar
 from typing import overload
@@ -6,6 +7,7 @@ from uuid import UUID
 
 from typing_extensions import Buffer
 
+from kio.records.schema import NewRecordBatch
 from kio.records.schema import Record
 from kio.records.schema import RecordBatch
 from kio.records.schema import RecordHeader
@@ -196,6 +198,16 @@ def read_record(
     offset: int,
 ) -> SizedResult[Record]: ...
 def read_batch(buffer: Buffer, offset: int) -> SizedResult[RecordBatch]: ...
+def write_signed_compact_bytes(buffer: IO[bytes], value: bytes | None) -> None: ...
+def write_header(buffer: IO[bytes], header: RecordHeader) -> None: ...
+def write_record(
+    buffer: IO[bytes],
+    record: Record,
+    base_timestamp: i64,
+    base_offset: i64,
+) -> None: ...
+def write_new_batch(buffer: IO[bytes], new_batch: NewRecordBatch) -> None: ...
+def write_prepared_batch(buffer: IO[bytes], batch: RecordBatch) -> None: ...
 def compact_array_reader(item_reader: Reader[_T]) -> Reader[tuple[_T, ...] | None]: ...
 def legacy_array_reader(item_reader: Reader[_T]) -> Reader[tuple[_T, ...] | None]: ...
 @overload
