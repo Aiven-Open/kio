@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 import pytest
 
+from kio.records.readers import read_batch
 from kio.records.schema import NewRecordBatch
 from kio.records.schema import Record
 from kio.records.schema import RecordBatch
@@ -19,6 +20,10 @@ from kio.static.primitive import i32
 from kio.static.primitive import i64
 from kio.static.primitive import u32
 
+from .fixtures import batch_header_size
+from .fixtures import codec_ids
+from .fixtures import kafka_compressed_batches
+from .fixtures import kafka_compressed_records
 from .fixtures import record_batch_data_v2
 
 
@@ -312,31 +317,72 @@ def test_write_record_raises_out_of_bound_value_for_offset_delta() -> None:
         assert buffer.getvalue() == b""
 
 
-@pytest.mark.parametrize("codec", range(1, 5))
-def test_write_new_batch_raises_value_error_for_compression_codec(codec: int) -> None:
+def write_kafka_compressed_records(attributes: i16) -> bytes:
+    with io.BytesIO() as buffer:
+        write_batch(
+            buffer,
+            NewRecordBatch(
+                producer_id=i64(-1),
+                producer_epoch=i16(-1),
+                base_sequence=i32(-1),
+                attributes=attributes,
+                records=kafka_compressed_records,
+            ),
+        )
+        return buffer.getvalue()
+
+
+@pytest.mark.parametrize("codec_id", codec_ids.values())
+def test_write_new_batch_compresses_records(codec_id: int) -> None:
+    data = write_kafka_compressed_records(i16(codec_id))
+
+    batch, size = read_batch(data, 0)
+
+    assert size == len(data)
+    assert batch.attributes == codec_id
+    assert batch.records == kafka_compressed_records
+
+
+@pytest.mark.parametrize(
+    ("codec_name", "framing"),
+    (
+        # A gzip header without flags or a modification time, for an unknown
+        # operating system.
+        ("gzip", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"),
+        # snappy-java's magic, its format's version, and the oldest version that can
+        # read it.
+        ("snappy", b"\x82SNAPPY\x00\x00\x00\x00\x01\x00\x00\x00\x01"),
+        # An LZ4 frame's magic, followed by flags for independent blocks of up to
+        # 64 KB without checksums, and the flags' checksum.
+        ("lz4", b"\x04\x22\x4d\x18\x60\x40\x82"),
+        # A zstd frame's magic.
+        ("zstd", b"\x28\xb5\x2f\xfd"),
+    ),
+)
+def test_write_new_batch_frames_records_as_kafka_does(
+    codec_name: str,
+    framing: bytes,
+) -> None:
+    data = write_kafka_compressed_records(i16(codec_ids[codec_name]))
+
+    assert kafka_compressed_batches[codec_name][batch_header_size:].startswith(framing)
+    assert data[batch_header_size:].startswith(framing)
+
+
+@pytest.mark.parametrize("codec", range(5, 8))
+def test_write_new_batch_raises_value_error_for_unknown_codec(codec: int) -> None:
     batch = NewRecordBatch(
         producer_id=i64(-1),
         producer_epoch=i16(-1),
         base_sequence=i32(-1),
         attributes=i16(codec),
-        records=(
-            Record(
-                attributes=i8(0),
-                timestamp=TZAwareMicros.parse(
-                    datetime.datetime(2017, 8, 20, tzinfo=datetime.UTC)
-                ),
-                offset=i64(0),
-                key=None,
-                value=b"123",
-                headers=(),
-            ),
-        ),
+        records=kafka_compressed_records,
     )
 
     with io.BytesIO() as buffer:
         with pytest.raises(
             ValueError,
-            match=r"^Compressed record batches are not supported$",
+            match=rf"^Unknown compression codec: {codec}$",
         ):
             write_batch(buffer, batch)
         assert buffer.getvalue() == b""
@@ -364,7 +410,7 @@ def test_write_prepared_batch_raises_value_error_for_compression_codec(
     with io.BytesIO() as buffer:
         with pytest.raises(
             ValueError,
-            match=r"^Compressed record batches are not supported$",
+            match=r"^Writing compressed prepared record batches is not supported$",
         ):
             write_batch(buffer, batch)
         assert buffer.getvalue() == b""

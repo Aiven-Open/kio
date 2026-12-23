@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyModule, PyString, PyTuple, PyType};
 
+use crate::compression::{Codec, decompress};
 use crate::cursor::Cursor;
 use crate::datetime::datetime_from_timestamp_milliseconds;
 use crate::instance;
@@ -22,6 +23,9 @@ use crate::readers::{
 pub(crate) const MAGIC: i8 = 2;
 /// The attribute bits that hold the codec the records are compressed with.
 pub(crate) const COMPRESSION_CODEC_MASK: i16 = 0b111;
+/// The default of librdkafka's `receive.message.max.bytes`, which also caps the size it
+/// decompresses a zstd batch to.
+const DEFAULT_MAX_DECOMPRESSED_BYTES: usize = 100_000_000;
 
 struct RecordClasses {
     batch: Py<PyType>,
@@ -219,7 +223,18 @@ pub fn read_record<'py>(
     )
 }
 
-fn internal_read_batch<'py>(py: Python<'py>, bytes: &[u8]) -> SizedResult<Bound<'py, PyAny>> {
+fn error_inconsistent_batch_length<T>() -> PyResult<T> {
+    Err(PyValueError::new_err(
+        "Record batch data contains inconsistently sized data that does not match the \
+         batch length",
+    ))
+}
+
+fn internal_read_batch<'py>(
+    py: Python<'py>,
+    bytes: &[u8],
+    max_decompressed_bytes: usize,
+) -> SizedResult<Bound<'py, PyAny>> {
     let classes = record_classes(py)?;
     let mut cursor = Cursor::new(bytes);
     let base_offset = cursor.read(internal_read_int64)?;
@@ -249,11 +264,7 @@ fn internal_read_batch<'py>(py: Python<'py>, bytes: &[u8]) -> SizedResult<Bound<
     }
 
     let attributes = cursor.read(internal_read_int16)?;
-    if attributes & COMPRESSION_CODEC_MASK != 0 {
-        return Err(PyValueError::new_err(
-            "Compressed record batches are not supported",
-        ));
-    }
+    let codec = Codec::from_attributes(attributes)?;
     let last_offset_delta = cursor.read(internal_read_int32)?;
     let base_timestamp = cursor.read(internal_read_int64)?;
     let max_timestamp = cursor.read(internal_read_int64)?;
@@ -267,15 +278,32 @@ fn internal_read_batch<'py>(py: Python<'py>, bytes: &[u8]) -> SizedResult<Bound<
             "Invalid record count: {record_count}"
         )));
     };
-    let records = cursor.read_many(record_count, |remaining| {
+    let read_record = |remaining: &[u8]| {
         internal_read_record(py, classes, remaining, base_timestamp, base_offset)
-    })?;
+    };
+    let records = match codec {
+        // Kafka decompresses nothing for a batch without records, such as one that
+        // compaction has emptied, which keeps its codec.
+        Some(codec) if record_count > 0 => {
+            let Some(compressed) = bytes.get(cursor.position()..batch_end) else {
+                return error_inconsistent_batch_length();
+            };
+            cursor.skip(compressed.len())?;
+            let decompressed = decompress(codec, compressed, max_decompressed_bytes)?;
+            let mut records_cursor = Cursor::new(&decompressed);
+            let records = records_cursor.read_many(record_count, read_record)?;
+            if !records_cursor.remaining().is_empty() {
+                return Err(PyValueError::new_err(
+                    "Decompressed record batch contains data past its last record",
+                ));
+            }
+            records
+        }
+        _ => cursor.read_many(record_count, read_record)?,
+    };
 
     if cursor.position() != batch_end {
-        return Err(PyValueError::new_err(
-            "Record batch data contains inconsistently sized data that does not \
-             match the batch length",
-        ));
+        return error_inconsistent_batch_length();
     }
 
     let batch = instantiate(
@@ -329,10 +357,17 @@ fn internal_read_batch<'py>(py: Python<'py>, bytes: &[u8]) -> SizedResult<Bound<
 }
 
 #[pyfunction]
+#[pyo3(signature = (
+    buffer,
+    offset,
+    *,
+    max_decompressed_bytes = DEFAULT_MAX_DECOMPRESSED_BYTES,
+))]
 pub fn read_batch<'py>(
     py: Python<'py>,
     buffer: InputBuffer,
     offset: usize,
+    max_decompressed_bytes: usize,
 ) -> SizedResult<Bound<'py, PyAny>> {
-    internal_read_batch(py, buffer.at(offset)?)
+    internal_read_batch(py, buffer.at(offset)?, max_decompressed_bytes)
 }
