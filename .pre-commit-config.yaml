@@ -27,38 +27,39 @@ repos:
         pass_filenames: false
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: "v0.17.3"
+    rev: "v0.17.8"
     hooks:
       - id: ruff-check
       - id: ruff-format
 
   - repo: https://github.com/asottile/blacken-docs
-    rev: "1.20.0"
+    rev: "1.21.0"
     hooks:
       - id: blacken-docs
-        additional_dependencies: ["black==26.10.1"]
+        additional_dependencies: ["black==26.12.0"]
 
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: "0.39.0"
+    rev: "0.40.0"
     hooks:
       - id: check-github-workflows
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: "v2.4.0"
+    rev: "v2.5.0"
     hooks:
       - id: mypy
         pass_filenames: false
         additional_dependencies:
           - typing-extensions==4.16.0
           - pytest==9.2.0
-          - pydantic==1.10.26
-          - hypothesis==6.170.12
-          - types-requests==2.33.0.20261006
+          - pydantic==1.10.27
+          - hypothesis==6.177.3
+          - types-requests==2.33.0.20261030
 
   - repo: https://github.com/seddonym/import-linter
-    rev: "v2.3"
+    rev: "v2.18"
     hooks:
       - id: import-linter
+        language: python
         entry: env PYTHONPATH=src lint-imports --verbose
 
   - repo: https://github.com/pre-commit/mirrors-prettier
@@ -68,7 +69,7 @@ repos:
         alias: format-markdown
         types: [markdown]
         additional_dependencies:
-          - "prettier@3.9.10"
+          - "prettier@3.10.3"
         args:
           - --parser=markdown
           - --print-width=88
@@ -80,5 +81,5 @@ repos:
       - id: check-manifest
         args: ["--no-build-isolation"]
         additional_dependencies:
-          - maturin==1.15.0
+          - maturin==1.17.0
           - setuptools-scm==10.3.4
