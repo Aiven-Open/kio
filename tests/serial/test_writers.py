@@ -552,6 +552,8 @@ class TestWriteTimedeltaI32:
         (
             (datetime.timedelta(), b"\x00\x00\x00\x00"),
             (datetime.timedelta(milliseconds=1), b"\x00\x00\x00\x01"),
+            (datetime.timedelta(microseconds=999), b"\x00\x00\x00\x00"),
+            (datetime.timedelta(microseconds=-1), b"\xff\xff\xff\xff"),
         ),
     )
     def test_can_write_timedelta(
@@ -582,6 +584,14 @@ class TestWriteTimedeltaI64:
         (
             (datetime.timedelta(), b"\x00\x00\x00\x00\x00\x00\x00\x00"),
             (datetime.timedelta(milliseconds=1), b"\x00\x00\x00\x00\x00\x00\x00\x01"),
+            (
+                datetime.timedelta(microseconds=999),
+                b"\x00\x00\x00\x00\x00\x00\x00\x00",
+            ),
+            (
+                datetime.timedelta(microseconds=-1),
+                b"\xff\xff\xff\xff\xff\xff\xff\xff",
+            ),
         ),
     )
     def test_can_write_timedelta(
@@ -607,6 +617,21 @@ class TestWriteDatetimeI64:
                 datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC),
                 b"\x00\x00\x00\x00\x00\x00\x00\x00",
             ),
+            (
+                datetime.datetime(2024, 5, 28, 12, 31, 0, 999, tzinfo=datetime.UTC),
+                b"\x00\x00\x01\x8f\xbf.\xb3\xa0",
+            ),
+            (
+                datetime.datetime(
+                    2024,
+                    5,
+                    28,
+                    14,
+                    31,
+                    tzinfo=datetime.timezone(datetime.timedelta(hours=2)),
+                ),
+                b"\x00\x00\x01\x8f\xbf.\xb3\xa0",
+            ),
         ),
     )
     def test_can_write_datetime(
@@ -618,6 +643,10 @@ class TestWriteDatetimeI64:
         write_datetime_i64(buffer, value)
         buffer.seek(0)
         assert buffer.read(8) == expected_bytes
+
+    def test_raises_type_error_for_naive_datetime(self, buffer: io.BytesIO) -> None:
+        with pytest.raises(TypeError, match=r"offset-naive and offset-aware"):
+            write_datetime_i64(buffer, datetime.datetime(2024, 5, 28, 12, 31))
 
 
 class TestWriteNullableDatetimeI64:
