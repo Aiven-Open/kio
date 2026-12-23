@@ -242,10 +242,51 @@ Readers
 Writers
 -------
 
-.. automodule:: kio.serial.writers
-    :members:
-    :undoc-members:
-    :show-inheritance:
+Each primitive writer encodes its value in full before it passes the bytes to
+``buffer.write`` in one call, so a value that can't be written leaves the buffer
+untouched.
+
+.. py:currentmodule:: kio.serial.writers
+
+.. py:data:: Writable
+   :value: asyncio.StreamWriter | IO[bytes]
+
+.. py:data:: Writer
+   :value: Callable[[Writable, T], None]
+
+.. py:function:: write_boolean(buffer: Writable, value: bool) -> None
+.. py:function:: write_int8(buffer: Writable, value: i8) -> None
+.. py:function:: write_int16(buffer: Writable, value: i16) -> None
+.. py:function:: write_int32(buffer: Writable, value: i32) -> None
+.. py:function:: write_int64(buffer: Writable, value: i64) -> None
+.. py:function:: write_uint8(buffer: Writable, value: u8) -> None
+.. py:function:: write_uint16(buffer: Writable, value: u16) -> None
+.. py:function:: write_uint32(buffer: Writable, value: u32) -> None
+.. py:function:: write_uint64(buffer: Writable, value: u64) -> None
+.. py:function:: write_unsigned_varint(buffer: Writable, value: uvarint) -> None
+.. py:function:: write_unsigned_varlong(buffer: Writable, value: int) -> None
+.. py:function:: write_signed_varint(buffer: Writable, value: int) -> None
+.. py:function:: write_signed_varlong(buffer: Writable, value: int) -> None
+.. py:function:: write_float64(buffer: Writable, value: float) -> None
+.. py:function:: write_nullable_compact_string(buffer: Writable, value: str | bytes | None) -> None
+.. py:function:: write_compact_string(buffer: Writable, value: str | bytes) -> None
+.. py:function:: write_nullable_legacy_bytes(buffer: Writable, value: bytes | None) -> None
+.. py:function:: write_legacy_bytes(buffer: Writable, value: bytes) -> None
+.. py:function:: write_nullable_legacy_string(buffer: Writable, value: str | None) -> None
+.. py:function:: write_legacy_string(buffer: Writable, value: str) -> None
+.. py:function:: write_empty_tagged_fields(buffer: Writable) -> None
+.. py:function:: write_legacy_array_length(buffer: Writable, value: i32) -> None
+.. py:function:: write_compact_array_length(buffer: Writable, value: int | None) -> None
+.. py:function:: write_uuid(buffer: Writable, value: UUID | None) -> None
+.. py:function:: write_error_code(buffer: Writable, error_code: ErrorCode) -> None
+.. py:function:: write_timedelta_i32(buffer: Writable, value: i32Timedelta) -> None
+.. py:function:: write_timedelta_i64(buffer: Writable, value: i64Timedelta) -> None
+.. py:function:: write_datetime_i64(buffer: Writable, value: datetime) -> None
+.. py:function:: write_nullable_datetime_i64(buffer: Writable, value: datetime | None) -> None
+
+.. autofunction:: compact_array_writer
+.. autofunction:: legacy_array_writer
+.. autofunction:: write_tagged_field
 
 Errors
 ------

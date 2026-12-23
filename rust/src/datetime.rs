@@ -83,6 +83,14 @@ pub(crate) fn datetime_from_timestamp_milliseconds(
     .unbind())
 }
 
+/// The milliseconds in `delta`, rounded down, as `delta // timedelta(milliseconds=1)`
+/// counts them.
+pub(crate) fn timedelta_milliseconds(delta: &Bound<'_, PyDelta>) -> i64 {
+    i64::from(delta.get_days()) * MILLISECONDS_PER_DAY
+        + i64::from(delta.get_seconds()) * 1_000
+        + i64::from(delta.get_microseconds()) / 1_000
+}
+
 static EPOCH: PyOnceLock<Py<PyDateTime>> = PyOnceLock::new();
 
 /// The milliseconds from the Unix epoch to `datetime`, rounded down, as
@@ -97,9 +105,7 @@ pub(crate) fn timestamp_milliseconds(datetime: &Bound<'_, PyAny>) -> PyResult<i6
         Ok(PyDateTime::new(py, 1970, 1, 1, 0, 0, 0, 0, Some(&utc))?.unbind())
     })?;
     let delta = datetime.sub(epoch.bind(py))?.cast_into::<PyDelta>()?;
-    Ok(i64::from(delta.get_days()) * MILLISECONDS_PER_DAY
-        + i64::from(delta.get_seconds()) * 1_000
-        + i64::from(delta.get_microseconds()) / 1_000)
+    Ok(timedelta_milliseconds(&delta))
 }
 
 #[cfg(test)]

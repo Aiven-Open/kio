@@ -232,7 +232,7 @@ def test_can_parse_nullable_primitive_array_with_values(buffer: io.BytesIO) -> N
 
 
 def test_can_parse_nullable_primitive_array_with_null(buffer: io.BytesIO) -> None:
-    write_compact_array_length(buffer, -1)
+    write_compact_array_length(buffer, None)
     write_empty_tagged_fields(buffer)
 
     instance, size = entity_reader(NullablePrimitiveArray)(buffer.getvalue(), 0)

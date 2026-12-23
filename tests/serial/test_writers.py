@@ -21,6 +21,7 @@ from kio.serial.errors import OutOfBoundValue
 from kio.serial.writers import Writer
 from kio.serial.writers import compact_array_writer
 from kio.serial.writers import legacy_array_writer
+from kio.serial.writers import write_compact_array_length
 from kio.serial.writers import write_compact_string
 from kio.serial.writers import write_datetime_i64
 from kio.serial.writers import write_empty_tagged_fields
@@ -94,6 +95,21 @@ class IntWriterContract(Generic[_I_contra]):
         value = self.upper_limit + 1
         with pytest.raises(OutOfBoundValue, match=self.error_message(value)):
             self.call_function(buffer, value)
+        assert buffer.getvalue() == b""
+
+    @pytest.mark.parametrize("value", [-(2**200), 2**200])
+    def test_raises_out_of_bound_value_for_value_past_128_bits(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+    ) -> None:
+        with pytest.raises(OutOfBoundValue, match=self.error_message(value)):
+            self.call_function(buffer, value)
+        assert buffer.getvalue() == b""
+
+    def test_raises_type_error_for_float(self, buffer: io.BytesIO) -> None:
+        with pytest.raises(TypeError):
+            self.call_function(buffer, cast(int, 1.0))
         assert buffer.getvalue() == b""
 
     def test_can_encode_lower_limit(self, buffer: io.BytesIO) -> None:
@@ -342,6 +358,43 @@ class TestWriteEmptyTaggedFields:
         write_empty_tagged_fields(buffer)
         buffer.seek(0)
         assert buffer.read(1) == b"\x00"
+
+
+class TestWriteCompactArrayLength:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (None, b"\x00"),
+            (0, b"\x01"),
+            (127, b"\x80\x01"),
+            (2**32 - 2, b"\xff\xff\xff\xff\x0f"),
+        ],
+    )
+    def test_can_write_valid_value(
+        self,
+        buffer: io.BytesIO,
+        value: int | None,
+        expected: bytes,
+    ) -> None:
+        write_compact_array_length(buffer, value)
+        assert buffer.getvalue() == expected
+
+    @pytest.mark.parametrize(
+        ("value", "out_of_range"),
+        [(-1, -1), (2**32 - 1, 2**32)],
+    )
+    def test_raises_out_of_bound_value_for_length_outside_u32(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+        out_of_range: int,
+    ) -> None:
+        with pytest.raises(
+            OutOfBoundValue,
+            match=rf"^Value {out_of_range} is outside the range of u32",
+        ):
+            write_compact_array_length(buffer, value)
+        assert buffer.getvalue() == b""
 
 
 class TestWriteNullableCompactString:
