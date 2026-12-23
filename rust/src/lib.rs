@@ -4,6 +4,7 @@ mod cursor;
 mod datetime;
 mod encoder;
 mod entity;
+mod entity_writers;
 mod instance;
 mod parse;
 mod py_imports;
@@ -24,6 +25,12 @@ mod _kio_native {
     use crate::entity::get_field_reader;
     #[pymodule_export]
     use crate::entity::legacy_array_reader;
+    #[pymodule_export]
+    use crate::entity_writers::entity_writer;
+    #[pymodule_export]
+    use crate::entity_writers::get_field_writer;
+    #[pymodule_export]
+    use crate::entity_writers::get_writer;
     #[pymodule_export]
     use crate::parse::get_reader;
     #[pymodule_export]

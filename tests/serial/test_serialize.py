@@ -142,18 +142,22 @@ class TestGetWriter:
 
 
 class TestGetFieldWriter:
-    def test_special_cases_request_header_client_id(self) -> None:
+    def test_special_cases_request_header_client_id(self, buffer: io.BytesIO) -> None:
         @dataclass
         class E:
-            client_id: int
+            client_id: str | None
 
         [field] = fields(E)
         writer = get_field_writer(
             field=field, flexible=True, is_request_header=True, is_tag=False
         )
-        assert writer == writers.write_nullable_legacy_string
 
-    def test_returns_plain_writer_for_primitive_field(self) -> None:
+        writer(buffer, "foo")
+        writer(buffer, None)
+
+        assert buffer.getvalue() == b"\x00\x03foo\xff\xff"
+
+    def test_returns_writer_for_primitive_field(self, buffer: io.BytesIO) -> None:
         @dataclass
         class E:
             a: i8 = field(metadata={"kafka_type": "int8"})
@@ -162,7 +166,10 @@ class TestGetFieldWriter:
         writer = get_field_writer(
             field=extracted_field, flexible=True, is_request_header=True, is_tag=False
         )
-        assert writer == writers.write_int8
+
+        writer(buffer, i8(-2))
+
+        assert buffer.getvalue() == b"\xfe"
 
     def test_returns_array_writer_for_primitive_tuple_field(
         self,
@@ -293,6 +300,15 @@ class TestEntityWriter:
             match=r"^Found tagged fields on a non-flexible model$",
         ):
             entity_writer(LegacyWithTag)
+
+    def test_returns_same_writer_for_same_arguments(self) -> None:
+        assert entity_writer(MetadataResponse) is entity_writer(MetadataResponse)
+        assert entity_writer(MetadataResponse, nullable=True) is entity_writer(
+            MetadataResponse, nullable=True
+        )
+        assert entity_writer(MetadataResponse) is not entity_writer(
+            MetadataResponse, nullable=True
+        )
 
 
 def test_serialize_complex_entity(buffer: io.BytesIO) -> None:
@@ -462,3 +478,16 @@ def test_can_write_empty_nested_nullable_entity(buffer: io.BytesIO) -> None:
     assert parent_name == "parent name"
     tagged_fields = exhaust(read_unsigned_varint, remaining)
     assert tagged_fields == 0
+
+
+def test_writes_nothing_for_entity_it_cannot_write(buffer: io.BytesIO) -> None:
+    write_nested_nullable = entity_writer(NestedNullable)
+    instance = NestedNullable(
+        child=Child(name="child name"),
+        name=1,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(TypeError):
+        write_nested_nullable(buffer, instance)
+
+    assert buffer.getvalue() == b""

@@ -17,6 +17,7 @@ from kio.schema.errors import ErrorCode
 from kio.serial.readers import Reader
 from kio.serial.readers import SizedResult
 from kio.serial.writers import Writable
+from kio.serial.writers import Writer
 from kio.static.primitive import TZAware
 from kio.static.primitive import f64
 from kio.static.primitive import i8
@@ -269,3 +270,24 @@ def get_reader(
     flexible: bool,
     optional: bool,
 ) -> Reader: ...
+@overload
+def entity_writer(
+    entity_type: type[_E],
+    nullable: Literal[False] = ...,
+) -> Writer[_E]: ...
+@overload
+def entity_writer(
+    entity_type: type[_E],
+    nullable: Literal[True],
+) -> Writer[_E | None]: ...
+def get_field_writer(
+    field: Field[_T],
+    flexible: bool,
+    is_request_header: bool,
+    is_tag: bool,
+) -> Writer[_T]: ...
+def get_writer(
+    kafka_type: str,
+    flexible: bool,
+    optional: bool,
+) -> Writer: ...
