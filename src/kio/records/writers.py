@@ -71,6 +71,11 @@ def write_record(
         buffer.write(record_buffer.getvalue())
 
 
+def _reject_compression(attributes: i16) -> None:
+    if attributes & RecordBatch.compression_codec_mask:
+        raise ValueError("Compressed record batches are not supported")
+
+
 def _write_batch_pre_checksum(
     buffer: IO[bytes],
     base_offset: i64,
@@ -117,6 +122,8 @@ def _write_batch_post_checksum(
 
 
 def write_new_batch(buffer: IO[bytes], new_batch: NewRecordBatch) -> None:
+    _reject_compression(new_batch.attributes)
+
     match new_batch.records:
         case (first_record, *_, last_record):
             pass
@@ -164,6 +171,7 @@ def write_new_batch(buffer: IO[bytes], new_batch: NewRecordBatch) -> None:
 
 
 def write_prepared_batch(buffer: IO[bytes], batch: RecordBatch) -> None:
+    _reject_compression(batch.attributes)
     _write_batch_pre_checksum(
         buffer=buffer,
         base_offset=batch.base_offset,
