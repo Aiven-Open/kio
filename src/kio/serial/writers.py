@@ -7,6 +7,7 @@ from collections.abc import Callable
 from collections.abc import Sequence
 from contextlib import closing
 from typing import IO
+from typing import Final
 from typing import TypeAlias
 from typing import TypeVar
 from uuid import UUID
@@ -285,16 +286,20 @@ def write_error_code(buffer: Writable, error_code: ErrorCode) -> None:
     write_int16(buffer, error_code.value)
 
 
+_epoch: Final = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+_millisecond: Final = datetime.timedelta(milliseconds=1)
+
+
 def write_timedelta_i32(buffer: Writable, value: i32Timedelta) -> None:
-    write_int32(buffer, round(value.total_seconds() * 1000))  # type: ignore[arg-type]
+    write_int32(buffer, value // _millisecond)  # type: ignore[arg-type]
 
 
 def write_timedelta_i64(buffer: Writable, value: i64Timedelta) -> None:
-    write_int64(buffer, round(value.total_seconds() * 1000))  # type: ignore[arg-type]
+    write_int64(buffer, value // _millisecond)  # type: ignore[arg-type]
 
 
 def write_datetime_i64(buffer: Writable, value: datetime.datetime) -> None:
-    write_int64(buffer, round(value.timestamp() * 1000))  # type: ignore[arg-type]
+    write_int64(buffer, (value - _epoch) // _millisecond)  # type: ignore[arg-type]
 
 
 def write_nullable_datetime_i64(
@@ -304,4 +309,4 @@ def write_nullable_datetime_i64(
     if value is None:
         write_int64(buffer, -1)  # type: ignore[arg-type]
     else:
-        write_int64(buffer, round(value.timestamp() * 1000))  # type: ignore[arg-type]
+        write_datetime_i64(buffer, value)
