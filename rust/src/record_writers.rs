@@ -10,6 +10,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
 
+use crate::compression::{Codec, compress};
 use crate::datetime::timestamp_milliseconds;
 use crate::records::{COMPRESSION_CODEC_MASK, MAGIC};
 use crate::writers::{
@@ -57,7 +58,7 @@ fn uncompressed_attributes(batch: &Bound<'_, PyAny>) -> PyResult<i16> {
     let attributes: i16 = integer_attribute(batch, intern!(batch.py(), "attributes"))?;
     if attributes & COMPRESSION_CODEC_MASK != 0 {
         return Err(PyValueError::new_err(
-            "Compressed record batches are not supported",
+            "Writing compressed prepared record batches is not supported",
         ));
     }
     Ok(attributes)
@@ -178,6 +179,18 @@ pub fn write_record(
     })
 }
 
+fn write_records(
+    output: &mut Vec<u8>,
+    records: &[Record<'_>],
+    base_timestamp: i64,
+    base_offset: i64,
+) -> PyResult<()> {
+    for record in records {
+        internal_write_record(output, record, base_timestamp, base_offset)?;
+    }
+    Ok(())
+}
+
 fn write_checksummed_section(
     output: &mut Vec<u8>,
     fields: &ChecksummedFields,
@@ -192,15 +205,25 @@ fn write_checksummed_section(
     write_int16(output, fields.producer_epoch);
     write_int32(output, fields.base_sequence);
     write_int32(output, narrow(records.len())?);
-    for record in records {
-        internal_write_record(output, record, fields.base_timestamp, base_offset)?;
+    match Codec::from_attributes(fields.attributes)? {
+        None => write_records(output, records, fields.base_timestamp, base_offset),
+        Some(codec) => {
+            let mut uncompressed = Vec::new();
+            write_records(
+                &mut uncompressed,
+                records,
+                fields.base_timestamp,
+                base_offset,
+            )?;
+            output.extend_from_slice(&compress(codec, &uncompressed)?);
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 fn internal_write_new_batch(output: &mut Vec<u8>, new_batch: &Bound<'_, PyAny>) -> PyResult<()> {
     let py = new_batch.py();
-    let attributes = uncompressed_attributes(new_batch)?;
+    let attributes = integer_attribute(new_batch, intern!(py, "attributes"))?;
     let records = extract_all(&new_batch.getattr(intern!(py, "records"))?, extract_record)?;
     let (Some(first_record), Some(last_record)) = (records.first(), records.last()) else {
         return Err(PyValueError::new_err(

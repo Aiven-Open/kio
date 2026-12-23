@@ -794,3 +794,23 @@ async def test_reads_batches_that_kafka_compresses(
     assert size == len(records)
     assert batch.attributes & RecordBatch.compression_codec_mask == codec_id
     assert batch.records == compressible_records
+
+
+@pytest.mark.parametrize(("codec_name", "codec_id"), codec_ids.items())
+async def test_kafka_accepts_batches_that_kio_compresses(
+    codec_name: str,
+    codec_id: int,
+) -> None:
+    topic = await recreate_topic(TopicName(f"le-topic-kio-compressed-{codec_name}"), ())
+    produced = encode_new_batch(compressible_records, i16(codec_id))
+    produced_batch, _ = read_batch(produced, 0)
+    await produce(topic, produced)
+
+    records = await fetch(topic)
+    batch, size = read_batch(records, 0)
+
+    assert size == len(records)
+    # Kafka stores the batch as kio compressed it, under the same checksum.
+    assert batch.crc == produced_batch.crc
+    assert batch.attributes == codec_id
+    assert batch.records == compressible_records
