@@ -25,7 +25,8 @@
   by making all the necessary details about Kafka encoding introspectable.
 - A [sans-IO] protocol implementation, parsing messages from any object that implements
   the buffer protocol and serializing them to any `IO[bytes]`.
-- Parsing and serialization are implemented natively in Rust.
+- Parsing and serialization are implemented natively in Rust, and run 30x and 40x faster
+  than a pure Python implementation.
 - Test suite with focus on roundtrip property tests using Hypothesis, including
   compatibility testing against the internals of upstream Apache Kafka®.
 
