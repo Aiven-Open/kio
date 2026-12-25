@@ -6,16 +6,16 @@
 //! <https://kafka.apache.org/documentation/#recordbatch>
 
 use pyo3::exceptions::PyValueError;
-use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyString};
+use pyo3::types::PyBytes;
 
 use crate::datetime::timestamp_milliseconds;
 use crate::encoder::{
     Bounded, Encode, Encoder, Int8, Int16, Int32, Int64, SignedCompactBytes, SignedVarint,
     SignedVarlong, UInt32, narrow,
 };
-use crate::records::{COMPRESSION_CODEC_MASK, MAGIC};
+use crate::instance::Attribute;
+use crate::records::{COMPRESSION_CODEC_MASK, MAGIC, RecordClasses, record_classes};
 use crate::writers::{extract_integer, write_encoded};
 
 /// The size of the partition leader epoch, magic byte and checksum, which a batch's
@@ -81,13 +81,13 @@ impl Encode for ChecksummedFields {
 
 fn integer_attribute<T: Bounded + TryFrom<i64> + TryFrom<i128>>(
     object: &Bound<'_, PyAny>,
-    name: &Bound<'_, PyString>,
+    attribute: &Attribute,
 ) -> PyResult<T> {
-    extract_integer(&object.getattr(name)?)
+    extract_integer(&attribute.get(object)?)
 }
 
-fn uncompressed_attributes(batch: &Bound<'_, PyAny>) -> PyResult<i16> {
-    let attributes: i16 = integer_attribute(batch, intern!(batch.py(), "attributes"))?;
+fn uncompressed_attributes(batch: &Bound<'_, PyAny>, attribute: &Attribute) -> PyResult<i16> {
+    let attributes: i16 = integer_attribute(batch, attribute)?;
     if attributes & COMPRESSION_CODEC_MASK != 0 {
         return Err(PyValueError::new_err(
             "Compressed record batches are not supported",
@@ -98,28 +98,36 @@ fn uncompressed_attributes(batch: &Bound<'_, PyAny>) -> PyResult<i16> {
 
 fn extract_all<'py, T>(
     sequence: &Bound<'py, PyAny>,
-    extract: fn(&Bound<'py, PyAny>) -> PyResult<T>,
+    extract: impl Fn(&Bound<'py, PyAny>) -> PyResult<T>,
 ) -> PyResult<Vec<T>> {
     sequence.try_iter()?.map(|item| extract(&item?)).collect()
 }
 
-fn extract_header<'py>(header: &Bound<'py, PyAny>) -> PyResult<Header<'py>> {
-    let py = header.py();
+fn extract_header<'py>(
+    classes: &RecordClasses,
+    header: &Bound<'py, PyAny>,
+) -> PyResult<Header<'py>> {
+    let fields = &classes.header_fields;
     Ok(Header {
-        key: header.getattr(intern!(py, "key"))?.extract()?,
-        value: header.getattr(intern!(py, "value"))?.extract()?,
+        key: fields.key.get(header)?.extract()?,
+        value: fields.value.get(header)?.extract()?,
     })
 }
 
-fn extract_record<'py>(record: &Bound<'py, PyAny>) -> PyResult<Record<'py>> {
-    let py = record.py();
+fn extract_record<'py>(
+    classes: &RecordClasses,
+    record: &Bound<'py, PyAny>,
+) -> PyResult<Record<'py>> {
+    let fields = &classes.record_fields;
     Ok(Record {
-        attributes: Int8(integer_attribute(record, intern!(py, "attributes"))?),
-        timestamp_milliseconds: timestamp_milliseconds(&record.getattr(intern!(py, "timestamp"))?)?,
-        offset: integer_attribute(record, intern!(py, "offset"))?,
-        key: record.getattr(intern!(py, "key"))?.extract()?,
-        value: record.getattr(intern!(py, "value"))?.extract()?,
-        headers: extract_all(&record.getattr(intern!(py, "headers"))?, extract_header)?,
+        attributes: Int8(integer_attribute(record, &fields.attributes)?),
+        timestamp_milliseconds: timestamp_milliseconds(&fields.timestamp.get(record)?)?,
+        offset: integer_attribute(record, &fields.offset)?,
+        key: fields.key.get(record)?.extract()?,
+        value: fields.value.get(record)?.extract()?,
+        headers: extract_all(&fields.headers.get(record)?, |header| {
+            extract_header(classes, header)
+        })?,
     })
 }
 
@@ -150,7 +158,7 @@ fn internal_write_header(encoder: &mut Encoder, header: &Header<'_>) -> PyResult
 
 #[pyfunction]
 pub fn write_header(buffer: &Bound<'_, PyAny>, header: &Bound<'_, PyAny>) -> PyResult<()> {
-    let header = extract_header(header)?;
+    let header = extract_header(record_classes(header.py())?, header)?;
     write_encoded(buffer, |encoder| internal_write_header(encoder, &header))
 }
 
@@ -186,7 +194,7 @@ pub fn write_record(
     base_timestamp: i64,
     base_offset: i64,
 ) -> PyResult<()> {
-    let record = extract_record(record)?;
+    let record = extract_record(record_classes(record.py())?, record)?;
     write_encoded(buffer, |encoder| {
         internal_write_record(encoder, &record, base_timestamp, base_offset)
     })
@@ -208,9 +216,12 @@ fn write_checksummed_section(
 }
 
 fn internal_write_new_batch(encoder: &mut Encoder, new_batch: &Bound<'_, PyAny>) -> PyResult<()> {
-    let py = new_batch.py();
-    let attributes = uncompressed_attributes(new_batch)?;
-    let records = extract_all(&new_batch.getattr(intern!(py, "records"))?, extract_record)?;
+    let classes = record_classes(new_batch.py())?;
+    let batch_fields = &classes.new_batch_fields;
+    let attributes = uncompressed_attributes(new_batch, &batch_fields.attributes)?;
+    let records = extract_all(&batch_fields.records.get(new_batch)?, |record| {
+        extract_record(classes, record)
+    })?;
     let (Some(first_record), Some(last_record)) = (records.first(), records.last()) else {
         return Err(PyValueError::new_err(
             "Need at least one record to construct batch",
@@ -229,9 +240,9 @@ fn internal_write_new_batch(encoder: &mut Encoder, new_batch: &Bound<'_, PyAny>)
                 .map(|record| record.timestamp_milliseconds)
                 .fold(first_record.timestamp_milliseconds, i64::max),
         ),
-        producer_id: Int64(integer_attribute(new_batch, intern!(py, "producer_id"))?),
-        producer_epoch: Int16(integer_attribute(new_batch, intern!(py, "producer_epoch"))?),
-        base_sequence: Int32(integer_attribute(new_batch, intern!(py, "base_sequence"))?),
+        producer_id: Int64(integer_attribute(new_batch, &batch_fields.producer_id)?),
+        producer_epoch: Int16(integer_attribute(new_batch, &batch_fields.producer_epoch)?),
+        base_sequence: Int32(integer_attribute(new_batch, &batch_fields.base_sequence)?),
     };
     let mut checksummed = Encoder::new();
     write_checksummed_section(&mut checksummed, &fields, base_offset, &records)?;
@@ -240,7 +251,7 @@ fn internal_write_new_batch(encoder: &mut Encoder, new_batch: &Bound<'_, PyAny>)
         batch_length: Int32(narrow(CHECKSUM_OVERHEAD + checksummed.len())?),
         partition_leader_epoch: Int32(integer_attribute(
             new_batch,
-            intern!(py, "partition_leader_epoch"),
+            &batch_fields.partition_leader_epoch,
         )?),
         crc: UInt32(crc32c::crc32c(checksummed.as_bytes())),
     };
@@ -257,26 +268,29 @@ pub fn write_new_batch(buffer: &Bound<'_, PyAny>, new_batch: &Bound<'_, PyAny>) 
 }
 
 fn internal_write_prepared_batch(encoder: &mut Encoder, batch: &Bound<'_, PyAny>) -> PyResult<()> {
-    let py = batch.py();
+    let classes = record_classes(batch.py())?;
+    let batch_fields = &classes.batch_fields;
     let fields = ChecksummedFields {
-        attributes: Int16(uncompressed_attributes(batch)?),
-        last_offset_delta: Int32(integer_attribute(batch, intern!(py, "last_offset_delta"))?),
-        base_timestamp: Int64(integer_attribute(batch, intern!(py, "base_timestamp"))?),
-        max_timestamp: Int64(integer_attribute(batch, intern!(py, "max_timestamp"))?),
-        producer_id: Int64(integer_attribute(batch, intern!(py, "producer_id"))?),
-        producer_epoch: Int16(integer_attribute(batch, intern!(py, "producer_epoch"))?),
-        base_sequence: Int32(integer_attribute(batch, intern!(py, "base_sequence"))?),
+        attributes: Int16(uncompressed_attributes(batch, &batch_fields.attributes)?),
+        last_offset_delta: Int32(integer_attribute(batch, &batch_fields.last_offset_delta)?),
+        base_timestamp: Int64(integer_attribute(batch, &batch_fields.base_timestamp)?),
+        max_timestamp: Int64(integer_attribute(batch, &batch_fields.max_timestamp)?),
+        producer_id: Int64(integer_attribute(batch, &batch_fields.producer_id)?),
+        producer_epoch: Int16(integer_attribute(batch, &batch_fields.producer_epoch)?),
+        base_sequence: Int32(integer_attribute(batch, &batch_fields.base_sequence)?),
     };
-    let base_offset: i64 = integer_attribute(batch, intern!(py, "base_offset"))?;
-    let records = extract_all(&batch.getattr(intern!(py, "records"))?, extract_record)?;
+    let base_offset: i64 = integer_attribute(batch, &batch_fields.base_offset)?;
+    let records = extract_all(&batch_fields.records.get(batch)?, |record| {
+        extract_record(classes, record)
+    })?;
     let leading_fields = LeadingFields {
         base_offset: Int64(base_offset),
-        batch_length: Int32(integer_attribute(batch, intern!(py, "batch_length"))?),
+        batch_length: Int32(integer_attribute(batch, &batch_fields.batch_length)?),
         partition_leader_epoch: Int32(integer_attribute(
             batch,
-            intern!(py, "partition_leader_epoch"),
+            &batch_fields.partition_leader_epoch,
         )?),
-        crc: UInt32(integer_attribute(batch, intern!(py, "crc"))?),
+        crc: UInt32(integer_attribute(batch, &batch_fields.crc)?),
     };
     encoder.write(leading_fields);
     write_checksummed_section(encoder, &fields, base_offset, &records)
