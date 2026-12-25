@@ -601,6 +601,11 @@ class TestWriteErrorCode:
         buffer.seek(0)
         assert buffer.read(2) == expected_bytes
 
+    def test_raises_type_error_for_integer(self, buffer: io.BytesIO) -> None:
+        with pytest.raises(TypeError, match=r"^1 is not an ErrorCode$"):
+            write_error_code(buffer, 1)  # type: ignore[arg-type]
+        assert buffer.getvalue() == b""
+
 
 class TestWriteTimedeltaI32:
     @pytest.mark.parametrize(

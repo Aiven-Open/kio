@@ -15,6 +15,7 @@ use crate::encoder::{
     LegacyBytes, LegacyString, SignedVarint, SignedVarlong, UInt8, UInt16, UInt32, UInt64,
     UnsignedVarint, UnsignedVarlong, Uuid, error_out_of_bound, narrow,
 };
+use crate::py_imports::error_code::error_code_value;
 use crate::readers::kio_errors;
 
 #[cold]
@@ -421,8 +422,7 @@ pub(crate) fn internal_write_error_code(
     encoder: &mut Encoder,
     error_code: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    let value = error_code.getattr(intern!(error_code.py(), "value"))?;
-    encoder.write(Int16(extract_integer(&value)?));
+    encoder.write(Int16(error_code_value(error_code)?));
     Ok(())
 }
 
