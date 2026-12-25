@@ -79,7 +79,7 @@ impl Encode for ChecksummedFields {
     }
 }
 
-fn integer_attribute<T: Bounded + TryFrom<i128>>(
+fn integer_attribute<T: Bounded + TryFrom<i64> + TryFrom<i128>>(
     object: &Bound<'_, PyAny>,
     name: &Bound<'_, PyString>,
 ) -> PyResult<T> {

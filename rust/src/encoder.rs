@@ -27,6 +27,7 @@ macro_rules! impl_bounded {
 
 impl_bounded!(i8, i16, i32, i64, u8, u16, u32, u64);
 
+#[cold]
 pub(crate) fn error_out_of_bound<T: Bounded>(value: impl Display) -> PyErr {
     kio_errors::OutOfBoundValue::new_err(format!(
         "Value {value} is outside the range of {} ({} to {})",
