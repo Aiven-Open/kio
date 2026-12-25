@@ -114,9 +114,8 @@ fn encoded_tagged_field(
     field: &TaggedFieldSchema,
     entity: &Bound<'_, PyAny>,
 ) -> PyResult<Option<Encoder>> {
-    let py = entity.py();
-    let value = entity.getattr(field.name.bind(py))?;
-    if value.eq(field.default.bind(py))? {
+    let value = field.attribute.get(entity)?;
+    if value.eq(field.default.bind(entity.py()))? {
         return Ok(None);
     }
     let mut data = Encoder::new();
@@ -134,7 +133,6 @@ fn write_entity(
     schema: &EntitySchema,
     entity: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    let py = entity.py();
     if schema.nullable {
         if entity.is_none() {
             encoder.write(NullMarker::Null);
@@ -143,8 +141,8 @@ fn write_entity(
         encoder.write(NullMarker::Present);
     }
 
-    for (name, field_schema) in &schema.field_schemas {
-        write_field(encoder, field_schema, &entity.getattr(name.bind(py))?)?;
+    for (attribute, field_schema) in &schema.field_schemas {
+        write_field(encoder, field_schema, &attribute.get(entity)?)?;
     }
 
     if !schema.flexible {

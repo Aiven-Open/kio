@@ -12,7 +12,7 @@ Goals
   stream, leaving all network IO to the caller. This keeps kio usable as the protocol
   layer of any client, synchronous or asynchronous.
 - Deliver high serialization and parsing performance. Both are implemented in Rust:
-  serialization is 40x faster than a pure Python implementation, and parsing 30x.
+  serialization is 60x faster than a pure Python implementation, and parsing 30x.
 
 .. _sans-IO: https://sans-io.readthedocs.io/how-to-sans-io.html
 
