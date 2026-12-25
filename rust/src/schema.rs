@@ -1,4 +1,6 @@
-//! Native parse schema: wire-format → Python values without per-field PyObject callables.
+//! Native entity schemas, and parsing from them: wire-format → Python values without
+//! per-field PyObject callables. `entity_writers.rs` writes entities from the same
+//! schemas.
 //!
 //! All Kafka nominal types (BrokerId, TopicName, …) are now phantom types whose
 //! `isinstance(x, T)` check passes for any value of the underlying wire type, so the
@@ -19,10 +21,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use pyo3::BoundObject;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyString, PyTuple, PyType};
+use pyo3::types::{PyTuple, PyType};
 
 use crate::cursor::Cursor;
-use crate::instance;
+use crate::instance::{self, Attribute};
 use crate::py_imports;
 use crate::readers::{
     self, bound_array_length, instantiate_timedelta, instantiate_uuid,
@@ -73,20 +75,22 @@ pub(crate) enum FieldSchema {
     LegacyArray(Arc<FieldSchema>),
 }
 
+pub(crate) struct TaggedFieldSchema {
+    pub tag: u32,
+    pub attribute: Attribute,
+    pub schema: Arc<FieldSchema>,
+    /// The value of the field when its tag is absent.
+    pub default: Py<PyAny>,
+}
+
 pub(crate) struct EntitySchema {
     pub entity_type: Py<PyType>,
     pub flexible: bool,
     pub nullable: bool,
     /// Non-tagged fields in dataclass declaration order.
-    /// Field name is stored as an interned `Py<PyString>` so it can be reused across
-    /// every parse call without re-allocating a Python string.
-    pub field_schemas: Vec<(Py<PyString>, Arc<FieldSchema>)>,
-    /// Maps wire tag-number → (index into `tagged_field_defaults`, field schema).
-    /// Using an index avoids storing a duplicate name string and avoids a secondary
-    /// dict allocation at parse time.
-    pub tagged_field_schemas: HashMap<u64, (usize, Arc<FieldSchema>)>,
-    /// Tagged fields in declaration order: (interned name, implicit default value).
-    pub tagged_field_defaults: Vec<(Py<PyString>, Py<PyAny>)>,
+    pub field_schemas: Vec<(Attribute, Arc<FieldSchema>)>,
+    /// Tagged fields in ascending order of their tags, which Kafka writes them in.
+    pub tagged_fields: Vec<TaggedFieldSchema>,
 }
 
 type SchemaCache = Mutex<HashMap<(usize, bool), Arc<EntitySchema>>>;
@@ -305,17 +309,17 @@ pub(crate) fn parse_entity(
 
     // Allocate the entity via tp_alloc, bypassing the transient kwargs PyDict and
     // the Python-level __init__ call.  All Kafka schema dataclasses use slots=True
-    // with no __post_init__, so PyObject_GenericSetAttr writes the same
-    // member_descriptor slots that __init__ would have written, without the
-    // overhead of dict creation, dict lookup, and Python function dispatch.
+    // with no __post_init__, so writing their slots directly sets the same
+    // attributes that __init__ would have set, without the overhead of dict
+    // creation, attribute lookup, and Python function dispatch.
     let obj = instance::allocate(schema.entity_type.bind(py))?;
     // entity_reader requires frozen dataclasses without a __dict__, which nothing but
     // object.__setattr__ can put in a reference cycle.
     instance::untrack(&obj);
 
-    for (py_name, field_schema) in &schema.field_schemas {
+    for (attribute, field_schema) in &schema.field_schemas {
         let val = cursor.read(|remaining| read_field(py, field_schema, remaining))?;
-        instance::set_slot(&obj, py_name.bind(py), val.bind(py))?;
+        attribute.set(&obj, val.bind(py))?;
     }
 
     if !schema.flexible {
@@ -324,30 +328,32 @@ pub(crate) fn parse_entity(
 
     let num_tagged = cursor.read(readers::internal_read_unsigned_varint)?;
 
-    let mut tagged_vals: Vec<Option<Py<PyAny>>> = (0..schema.tagged_field_defaults.len())
-        .map(|_| None)
-        .collect();
+    let mut tagged_values: Vec<Option<Py<PyAny>>> =
+        schema.tagged_fields.iter().map(|_| None).collect();
 
     for _ in 0..num_tagged {
         let field_tag = cursor.read(readers::internal_read_unsigned_varint)?;
         let field_size = cursor.read(readers::internal_read_unsigned_varint)?;
         // Kafka adds tagged fields to existing API versions, and skips the ones it
         // doesn't know.
-        let Some((idx, field_schema)) = schema.tagged_field_schemas.get(&u64::from(field_tag))
+        let Ok(index) = schema
+            .tagged_fields
+            .binary_search_by_key(&field_tag, |field| field.tag)
         else {
             cursor.skip(field_size as usize)?;
             continue;
         };
-        let val = cursor.read(|remaining| read_field(py, field_schema, remaining))?;
-        tagged_vals[*idx] = Some(val);
+        let field_schema = &schema.tagged_fields[index].schema;
+        let value = cursor.read(|remaining| read_field(py, field_schema, remaining))?;
+        tagged_values[index] = Some(value);
     }
 
-    for (i, (py_name, implicit_default)) in schema.tagged_field_defaults.iter().enumerate() {
-        let val = match tagged_vals[i].take() {
-            Some(v) => v.into_bound(py).into_any(),
-            None => implicit_default.bind(py).to_owned(),
+    for (field, value) in schema.tagged_fields.iter().zip(tagged_values) {
+        let value = match value {
+            Some(value) => value.into_bound(py),
+            None => field.default.bind(py).to_owned(),
         };
-        instance::set_slot(&obj, py_name.bind(py), &val)?;
+        field.attribute.set(&obj, &value)?;
     }
 
     Ok((obj.unbind(), cursor.position()))
@@ -385,7 +391,7 @@ fn primitive_kind_from_kafka(
         ("datetime_i64", _, true) => PrimitiveKind::DatetimeI64Null,
         _ => {
             return Err(pyo3::exceptions::PyNotImplementedError::new_err(format!(
-                "Unsupported primitive for native parsing: kafka_type={} flexible={} optional={}",
+                "Unsupported primitive: kafka_type={} flexible={} optional={}",
                 kafka_type, flexible, optional
             )));
         }
@@ -396,7 +402,6 @@ fn primitive_kind_from_kafka(
 #[allow(clippy::too_many_arguments, non_snake_case)]
 pub(crate) fn build_field_schema(
     py: Python<'_>,
-    _entity_type: &Bound<'_, PyType>,
     field: &Bound<'_, PyAny>,
     is_request_header: bool,
     is_tagged_field: bool,
@@ -469,22 +474,20 @@ pub(crate) fn compile_entity_schema(
     let type_name: String = entity_type.getattr("__name__")?.extract()?;
     let is_request_header = type_name == "RequestHeader";
 
-    let mut field_schemas: Vec<(Py<PyString>, Arc<FieldSchema>)> = Vec::new();
-    let mut tagged_field_schemas: HashMap<u64, (usize, Arc<FieldSchema>)> = HashMap::new();
-    let mut tagged_field_defaults: Vec<(Py<PyString>, Py<PyAny>)> = Vec::new();
+    let mut field_schemas: Vec<(Attribute, Arc<FieldSchema>)> = Vec::new();
+    let mut tagged_fields: Vec<TaggedFieldSchema> = Vec::new();
 
     for field in fields_obj.bind(py).try_iter()? {
         let field = field?;
         let tag_any = introspect.get_field_tag.call1(py, (field.clone(),))?;
-        let tag_opt: Option<u64> = if tag_any.is_none(py) {
+        let tag_opt: Option<u32> = if tag_any.is_none(py) {
             None
         } else {
-            Some(tag_any.extract::<u64>(py)?)
+            Some(tag_any.extract::<u32>(py)?)
         };
         let is_tagged_field = tag_opt.is_some();
         let field_schema = build_field_schema(
             py,
-            entity_type,
             &field,
             is_request_header,
             is_tagged_field,
@@ -498,32 +501,32 @@ pub(crate) fn compile_entity_schema(
             flexible,
         )?;
         let field_name: String = field.getattr("name")?.extract()?;
-        // Pre-allocate the Python string for this field name once at schema-compile
-        // time so every subsequent parse reuses the same object.
-        let py_name: Py<PyString> = PyString::new(py, &field_name).unbind();
+        let attribute = Attribute::new(entity_type, &field_name)?;
         if let Some(tag) = tag_opt {
-            let idx = tagged_field_defaults.len();
-            tagged_field_schemas.insert(tag, (idx, Arc::clone(&field_schema)));
-            let implicit_default = get_tagged_field_default.call1(py, (field,))?;
-            tagged_field_defaults.push((py_name, implicit_default));
+            tagged_fields.push(TaggedFieldSchema {
+                tag,
+                attribute,
+                schema: field_schema,
+                default: get_tagged_field_default.call1(py, (field,))?,
+            });
         } else {
-            field_schemas.push((py_name, field_schema));
+            field_schemas.push((attribute, field_schema));
         }
     }
 
-    if !tagged_field_schemas.is_empty() && !flexible {
+    if !tagged_fields.is_empty() && !flexible {
         return Err(PyValueError::new_err(
             "Found tagged fields on a non-flexible model",
         ));
     }
+    tagged_fields.sort_by_key(|field| field.tag);
 
     Ok(Arc::new(EntitySchema {
         entity_type: entity_type.clone().unbind(),
         flexible,
         nullable,
         field_schemas,
-        tagged_field_schemas,
-        tagged_field_defaults,
+        tagged_fields,
     }))
 }
 

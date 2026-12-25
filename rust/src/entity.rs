@@ -204,7 +204,6 @@ pub fn get_field_reader(
     let flexible: bool = entity_type.getattr("__flexible__")?.extract()?;
     let field_schema = build_field_schema(
         py,
-        &entity_type,
         &field,
         is_request_header,
         is_tagged_field,

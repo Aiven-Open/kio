@@ -244,3 +244,24 @@ def test_can_serialize_tagged_fields(
         assert value == expected_tag.value
 
     assert offset == len(buffer)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaggedNullableStruct:
+    __type__: ClassVar = EntityType.data
+    __version__: ClassVar[i16] = i16(0)
+    __flexible__: ClassVar[bool] = True
+    __api_key__: ClassVar[i16] = i16(-1)
+    nested: Nested | None = field(metadata={"tag": 0}, default=None)
+
+
+def test_writes_marker_for_tagged_nullable_struct() -> None:
+    instance = TaggedNullableStruct(nested=Nested(str_field="hello", int_field=u8(1)))
+    with io.BytesIO() as stream:
+        entity_writer(TaggedNullableStruct)(stream, instance)
+        buffer = stream.getvalue()
+
+    # One tagged field, with tag 0 and a length of 9 bytes, which start with the
+    # marker of a struct that isn't null.
+    assert buffer[:4] == b"\x01\x00\x09\x01"
+    assert entity_reader(TaggedNullableStruct)(buffer, 0) == (instance, len(buffer))
