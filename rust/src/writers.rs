@@ -17,11 +17,24 @@ use crate::encoder::{
 };
 use crate::readers::kio_errors;
 
-pub(crate) fn extract_integer<T: Bounded + TryFrom<i128>>(value: &Bound<'_, PyAny>) -> PyResult<T> {
+#[cold]
+fn extract_wide_integer<T: Bounded + TryFrom<i128>>(value: &Bound<'_, PyAny>) -> PyResult<T> {
     match value.extract::<i128>() {
         Ok(integer) => narrow(integer),
         Err(error) if error.is_instance_of::<PyOverflowError>(value.py()) => {
             Err(error_out_of_bound::<T>(value))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn extract_integer<T: Bounded + TryFrom<i64> + TryFrom<i128>>(
+    value: &Bound<'_, PyAny>,
+) -> PyResult<T> {
+    match value.extract::<i64>() {
+        Ok(integer) => narrow(integer),
+        Err(error) if error.is_instance_of::<PyOverflowError>(value.py()) => {
+            extract_wide_integer(value)
         }
         Err(error) => Err(error),
     }
