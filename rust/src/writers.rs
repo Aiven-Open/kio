@@ -17,6 +17,7 @@ use crate::encoder::{
 };
 use crate::py_imports::error_code::error_code_value;
 use crate::readers::kio_errors;
+use crate::uuid::uuid_class;
 
 #[cold]
 fn extract_wide_integer<T: Bounded + TryFrom<i128>>(value: &Bound<'_, PyAny>) -> PyResult<T> {
@@ -407,7 +408,7 @@ pub(crate) fn internal_write_uuid(encoder: &mut Encoder, value: &Bound<'_, PyAny
     let integer: u128 = if value.is_none() {
         0
     } else {
-        value.getattr(intern!(value.py(), "int"))?.extract()?
+        uuid_class(value.py())?.int.get(value)?.extract()?
     };
     encoder.write(Uuid(integer));
     Ok(())
