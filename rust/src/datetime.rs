@@ -3,7 +3,9 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDateTime, PyDelta, PyDeltaAccess, PyTzInfo};
+use pyo3::types::{
+    PyDateAccess, PyDateTime, PyDelta, PyDeltaAccess, PyTimeAccess, PyTzInfo, PyTzInfoAccess,
+};
 
 const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
 const MICROSECONDS_PER_DAY: i64 = 86_400 * MICROSECONDS_PER_SECOND;
@@ -57,6 +59,20 @@ fn civil_from_days(days: i64) -> (i64, u8, u8) {
     (year, month as u8, day as u8)
 }
 
+/// Returns the days from 1970-01-01 to the proleptic Gregorian date `year`-`month`-
+/// `day`, by Howard Hinnant's `days_from_civil`, the inverse of `civil_from_days`:
+/// <https://howardhinnant.github.io/date_algorithms.html#days_from_civil>
+fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
+    // Count from 0000-03-01, as `civil_from_days` does.
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month_from_march = (i64::from(month) + 9) % 12;
+    let day_of_year = (153 * month_from_march + 2) / 5 + i64::from(day) - 1;
+    let days_before_year = 365 * year_of_era + year_of_era / 4 - year_of_era / 100;
+    era * 146_097 + days_before_year + day_of_year - 719_468
+}
+
 pub(crate) fn datetime_from_timestamp_milliseconds(
     py: Python<'_>,
     timestamp_ms: i64,
@@ -91,17 +107,37 @@ pub(crate) fn timedelta_milliseconds(delta: &Bound<'_, PyDelta>) -> i64 {
         + i64::from(delta.get_microseconds()) / 1_000
 }
 
+/// The milliseconds from the Unix epoch to `datetime`, rounded down, read from its
+/// fields as though it were in UTC.
+fn utc_timestamp_milliseconds(datetime: &Bound<'_, PyDateTime>) -> i64 {
+    let days = days_from_civil(
+        i64::from(datetime.get_year()),
+        datetime.get_month(),
+        datetime.get_day(),
+    );
+    let seconds = i64::from(datetime.get_hour()) * 3_600
+        + i64::from(datetime.get_minute()) * 60
+        + i64::from(datetime.get_second());
+    let millisecond = i64::from(datetime.get_microsecond()) / 1_000;
+    days * MILLISECONDS_PER_DAY + seconds * 1_000 + millisecond
+}
+
 static EPOCH: PyOnceLock<Py<PyDateTime>> = PyOnceLock::new();
 
 /// The milliseconds from the Unix epoch to `datetime`, rounded down, as
-/// `(datetime - epoch) // timedelta(milliseconds=1)` counts them. The subtraction
-/// leaves the UTC offset to `datetime.__sub__`, since a `tzinfo` can be arbitrary
-/// Python code. When `datetime` shares the epoch's `tzinfo`, as UTC timestamps do,
-/// CPython skips the offsets altogether.
+/// `(datetime - epoch) // timedelta(milliseconds=1)` counts them. A `datetime` whose
+/// `tzinfo` is `UTC` is counted from its fields. Anything else, a subclass included,
+/// is subtracted from the epoch, which leaves the UTC offset to `__sub__`, since a
+/// `tzinfo` and a subclass can both run arbitrary Python code.
 pub(crate) fn timestamp_milliseconds(datetime: &Bound<'_, PyAny>) -> PyResult<i64> {
     let py = datetime.py();
+    let utc = PyTzInfo::utc(py)?;
+    if let Ok(datetime) = datetime.cast_exact::<PyDateTime>()
+        && datetime.get_tzinfo().is_some_and(|tzinfo| tzinfo.is(utc))
+    {
+        return Ok(utc_timestamp_milliseconds(datetime));
+    }
     let epoch = EPOCH.get_or_try_init(py, || -> PyResult<_> {
-        let utc = PyTzInfo::utc(py)?;
         Ok(PyDateTime::new(py, 1970, 1, 1, 0, 0, 0, 0, Some(&utc))?.unbind())
     })?;
     let delta = datetime.sub(epoch.bind(py))?.cast_into::<PyDelta>()?;
@@ -226,6 +262,52 @@ mod tests {
                 let err = datetime_from_timestamp_milliseconds(py, timestamp_ms)
                     .expect_err("timestamps outside datetime's range should fail");
                 assert!(err.is_instance_of::<PyValueError>(py));
+            }
+        });
+    }
+
+    #[test]
+    fn timestamp_milliseconds_matches_python() {
+        with_python(|py| {
+            let locals = PyDict::new(py);
+            py.run(
+                c"from datetime import UTC, datetime, timedelta, timezone; \
+                  epoch = datetime(1970, 1, 1, tzinfo=UTC); \
+                  subclass = type('Subclass', (datetime,), {}); \
+                  datetimes = [ \
+                      epoch, \
+                      datetime(1969, 12, 31, 23, 59, 59, 999_999, tzinfo=UTC), \
+                      datetime(2000, 2, 29, 12, 34, 56, 789_999, tzinfo=UTC), \
+                      datetime(2000, 3, 1, tzinfo=UTC), \
+                      datetime(2100, 3, 1, tzinfo=UTC), \
+                      datetime(1600, 2, 29, tzinfo=UTC), \
+                      datetime(1, 1, 1, tzinfo=UTC), \
+                      datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=UTC), \
+                      datetime( \
+                          2026, 1, 1, 0, 30, 0, 123_456, \
+                          tzinfo=timezone(timedelta(hours=2)), \
+                      ), \
+                      datetime(2026, 1, 1, tzinfo=timezone(timedelta())), \
+                      subclass(2026, 1, 1, tzinfo=UTC), \
+                  ]; \
+                  cases = [ \
+                      (value, (value - epoch) // timedelta(milliseconds=1)) \
+                      for value in datetimes \
+                  ]",
+                None,
+                Some(&locals),
+            )
+            .expect("test datetimes should construct");
+            let cases: Vec<(Bound<'_, PyAny>, i64)> = locals
+                .get_item("cases")
+                .expect("locals lookup")
+                .expect("cases should be defined")
+                .extract()
+                .expect("cases should be pairs of datetimes and integers");
+            for (datetime, expected) in cases {
+                let milliseconds =
+                    timestamp_milliseconds(&datetime).expect("datetime should convert");
+                assert_eq!(milliseconds, expected, "{datetime}");
             }
         });
     }
