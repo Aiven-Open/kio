@@ -21,10 +21,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use pyo3::BoundObject;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyString, PyTuple, PyType};
+use pyo3::types::{PyTuple, PyType};
 
 use crate::cursor::Cursor;
-use crate::instance;
+use crate::instance::{self, Attribute};
 use crate::py_imports;
 use crate::readers::{
     self, bound_array_length, instantiate_timedelta, instantiate_uuid,
@@ -77,7 +77,7 @@ pub(crate) enum FieldSchema {
 
 pub(crate) struct TaggedFieldSchema {
     pub tag: u32,
-    pub name: Py<PyString>,
+    pub attribute: Attribute,
     pub schema: Arc<FieldSchema>,
     /// The value of the field when its tag is absent.
     pub default: Py<PyAny>,
@@ -88,9 +88,7 @@ pub(crate) struct EntitySchema {
     pub flexible: bool,
     pub nullable: bool,
     /// Non-tagged fields in dataclass declaration order.
-    /// Field name is stored as an interned `Py<PyString>` so it can be reused across
-    /// every parse call without re-allocating a Python string.
-    pub field_schemas: Vec<(Py<PyString>, Arc<FieldSchema>)>,
+    pub field_schemas: Vec<(Attribute, Arc<FieldSchema>)>,
     /// Tagged fields in ascending order of their tags, which Kafka writes them in.
     pub tagged_fields: Vec<TaggedFieldSchema>,
 }
@@ -311,17 +309,17 @@ pub(crate) fn parse_entity(
 
     // Allocate the entity via tp_alloc, bypassing the transient kwargs PyDict and
     // the Python-level __init__ call.  All Kafka schema dataclasses use slots=True
-    // with no __post_init__, so PyObject_GenericSetAttr writes the same
-    // member_descriptor slots that __init__ would have written, without the
-    // overhead of dict creation, dict lookup, and Python function dispatch.
+    // with no __post_init__, so writing their slots directly sets the same
+    // attributes that __init__ would have set, without the overhead of dict
+    // creation, attribute lookup, and Python function dispatch.
     let obj = instance::allocate(schema.entity_type.bind(py))?;
     // entity_reader requires frozen dataclasses without a __dict__, which nothing but
     // object.__setattr__ can put in a reference cycle.
     instance::untrack(&obj);
 
-    for (py_name, field_schema) in &schema.field_schemas {
+    for (attribute, field_schema) in &schema.field_schemas {
         let val = cursor.read(|remaining| read_field(py, field_schema, remaining))?;
-        instance::set_slot(&obj, py_name.bind(py), val.bind(py))?;
+        attribute.set(&obj, val.bind(py))?;
     }
 
     if !schema.flexible {
@@ -355,7 +353,7 @@ pub(crate) fn parse_entity(
             Some(value) => value.into_bound(py),
             None => field.default.bind(py).to_owned(),
         };
-        instance::set_slot(&obj, field.name.bind(py), &value)?;
+        field.attribute.set(&obj, &value)?;
     }
 
     Ok((obj.unbind(), cursor.position()))
@@ -476,7 +474,7 @@ pub(crate) fn compile_entity_schema(
     let type_name: String = entity_type.getattr("__name__")?.extract()?;
     let is_request_header = type_name == "RequestHeader";
 
-    let mut field_schemas: Vec<(Py<PyString>, Arc<FieldSchema>)> = Vec::new();
+    let mut field_schemas: Vec<(Attribute, Arc<FieldSchema>)> = Vec::new();
     let mut tagged_fields: Vec<TaggedFieldSchema> = Vec::new();
 
     for field in fields_obj.bind(py).try_iter()? {
@@ -503,18 +501,16 @@ pub(crate) fn compile_entity_schema(
             flexible,
         )?;
         let field_name: String = field.getattr("name")?.extract()?;
-        // Pre-allocate the Python string for this field name once at schema-compile
-        // time so every subsequent parse reuses the same object.
-        let py_name: Py<PyString> = PyString::new(py, &field_name).unbind();
+        let attribute = Attribute::new(entity_type, &field_name)?;
         if let Some(tag) = tag_opt {
             tagged_fields.push(TaggedFieldSchema {
                 tag,
-                name: py_name,
+                attribute,
                 schema: field_schema,
                 default: get_tagged_field_default.call1(py, (field,))?,
             });
         } else {
-            field_schemas.push((py_name, field_schema));
+            field_schemas.push((attribute, field_schema));
         }
     }
 
