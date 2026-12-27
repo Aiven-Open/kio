@@ -11,6 +11,7 @@ import pytest
 
 from kio.serial import entity_reader
 from kio.serial import entity_writer
+from kio.serial.errors import BufferUnderflow
 from kio.serial.readers import Reader
 from kio.serial.readers import read_compact_string
 from kio.serial.readers import read_uint8
@@ -106,6 +107,16 @@ class WritableTag(Generic[T]):
                 tagged_struct=Nested(str_field="hello", int_field=u8(123)),
             ),
         ),
+        (
+            [
+                WritableTag(tag=0, writer=write_uint8, value=u8(123)),
+                WritableTag(tag=7, writer=write_compact_string, value="Unknown"),
+            ],
+            Person(
+                age=u8(123),
+                tagged_struct=Nested(str_field="", int_field=u8(0)),
+            ),
+        ),
     ],
 )
 def test_can_parse_tagged_fields(
@@ -127,6 +138,19 @@ def test_can_parse_tagged_fields(
     instance, size = read_person(buffer.getvalue(), 0)
     assert size == buffer.tell()
     assert instance == expected
+
+
+def test_raises_buffer_underflow_for_unknown_tagged_field_exceeding_buffer(
+    buffer: io.BytesIO,
+) -> None:
+    write_compact_string(buffer, "Almaszout")  # name
+    write_unsigned_varint(buffer, uvarint(1))  # num tagged fields
+    write_unsigned_varint(buffer, uvarint(7))  # tag
+    write_unsigned_varint(buffer, uvarint(3))  # length
+    buffer.write(b"\x00\x00")
+
+    with pytest.raises(BufferUnderflow):
+        read_person(buffer.getvalue(), 0)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

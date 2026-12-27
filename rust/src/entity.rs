@@ -7,6 +7,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyTuple, PyType};
 
 use crate::py_imports;
+use crate::readers::InputBuffer;
 use crate::schema::{
     EntitySchema, FieldSchema, build_field_schema, get_or_compile_schema, parse_entity, read_field,
 };
@@ -30,11 +31,13 @@ impl CompactArrayReader {
         buffer: Py<PyAny>,
         offset: usize,
     ) -> PyResult<(Py<PyAny>, usize)> {
-        let slice = crate::readers::data_from_input(py, buffer.clone_ref(py), offset)?;
+        let input: InputBuffer = buffer.bind(py).extract()?;
+        let slice = input.at(offset)?;
         let (length_opt, length_size) = crate::readers::internal_read_compact_array_length(slice)?;
         let Some(length) = length_opt else {
             return Ok((py.None().into_pyobject(py)?.into_any().into(), length_size));
         };
+        let length = crate::readers::bound_array_length(length, &slice[length_size..])?;
         let mut pos = length_size;
         let mut items = Vec::with_capacity(length);
         for _ in 0..length {
@@ -72,7 +75,8 @@ impl LegacyArrayReader {
         buffer: Py<PyAny>,
         offset: usize,
     ) -> PyResult<(Py<PyAny>, usize)> {
-        let slice = crate::readers::data_from_input(py, buffer.clone_ref(py), offset)?;
+        let input: InputBuffer = buffer.bind(py).extract()?;
+        let slice = input.at(offset)?;
         let (length_i32, length_size) = crate::readers::internal_read_int32(slice)?;
         if length_i32 == -1 {
             return Ok((py.None().into_pyobject(py)?.into_any().into(), length_size));
@@ -82,7 +86,8 @@ impl LegacyArrayReader {
                 "negative array length",
             ));
         }
-        let length = length_i32 as usize;
+        let length =
+            crate::readers::bound_array_length(length_i32 as usize, &slice[length_size..])?;
         let mut pos = length_size;
         let mut items = Vec::with_capacity(length);
         for _ in 0..length {
@@ -129,11 +134,10 @@ impl EntityReader {
     fn __call__(
         &self,
         py: Python<'_>,
-        buffer: Py<PyAny>,
+        buffer: InputBuffer,
         offset: usize,
     ) -> PyResult<(Py<PyAny>, usize)> {
-        let data = crate::readers::data_from_input(py, buffer, offset)?;
-        parse_entity(py, &self.schema, data, 0)
+        parse_entity(py, &self.schema, buffer.at(offset)?, 0)
     }
 }
 
@@ -148,11 +152,10 @@ impl FieldReader {
     fn __call__(
         &self,
         py: Python<'_>,
-        buffer: Py<PyAny>,
+        buffer: InputBuffer,
         offset: usize,
     ) -> PyResult<(Py<PyAny>, usize)> {
-        let data = crate::readers::data_from_input(py, buffer, offset)?;
-        read_field(py, &self.schema, data, 0)
+        read_field(py, &self.schema, buffer.at(offset)?, 0)
     }
 }
 
