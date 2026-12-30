@@ -9,7 +9,7 @@ use crate::datetime::{datetime_from_timestamp_milliseconds, timedelta_from_milli
 use crate::py_imports;
 use crate::uuid::uuid_from_bytes;
 
-mod kio_errors {
+pub(crate) mod kio_errors {
     pyo3::import_exception!(kio.serial.errors, UnexpectedNull);
     pyo3::import_exception!(kio.serial.errors, InvalidUnicode);
     pyo3::import_exception!(kio.serial.errors, NegativeByteLength);
@@ -276,16 +276,24 @@ pub(crate) fn zigzag_decode(encoded: u64) -> i64 {
     ((encoded >> 1) as i64) ^ (-((encoded & 1) as i64))
 }
 
+pub(crate) fn internal_read_signed_varint(bytes: &[u8]) -> SizedResult<i64> {
+    let (encoded, size) = internal_read_unsigned_varint(bytes)?;
+    Ok((zigzag_decode(u64::from(encoded)), size))
+}
+
 #[pyfunction]
 pub fn read_signed_varint(buffered: InputBuffer, offset: usize) -> SizedResult<i64> {
-    let (enc, size) = internal_read_unsigned_varint(buffered.at(offset)?)?;
-    Ok((zigzag_decode(u64::from(enc)), size))
+    internal_read_signed_varint(buffered.at(offset)?)
+}
+
+pub(crate) fn internal_read_signed_varlong(bytes: &[u8]) -> SizedResult<i64> {
+    let (encoded, size) = internal_read_unsigned_varlong(bytes)?;
+    Ok((zigzag_decode(encoded), size))
 }
 
 #[pyfunction]
 pub fn read_signed_varlong(buffered: InputBuffer, offset: usize) -> SizedResult<i64> {
-    let (enc, size) = internal_read_unsigned_varlong(buffered.at(offset)?)?;
-    Ok((zigzag_decode(enc), size))
+    internal_read_signed_varlong(buffered.at(offset)?)
 }
 
 pub(crate) fn internal_read_float64(bytes: &[u8]) -> SizedResult<f64> {

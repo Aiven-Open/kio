@@ -6,6 +6,7 @@ mod instance;
 mod parse;
 mod py_imports;
 mod readers;
+mod records;
 mod schema;
 mod uuid;
 
@@ -83,4 +84,12 @@ mod _kio_native {
     use crate::readers::read_uuid;
     #[pymodule_export]
     use crate::readers::tz_aware_from_i64;
+    #[pymodule_export]
+    use crate::records::read_batch;
+    #[pymodule_export]
+    use crate::records::read_header;
+    #[pymodule_export]
+    use crate::records::read_record;
+    #[pymodule_export]
+    use crate::records::read_signed_compact_string_as_bytes_nullable;
 }
