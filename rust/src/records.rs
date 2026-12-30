@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyModule, PyString, PyTuple, PyType};
 
+use crate::cursor::Cursor;
 use crate::datetime::datetime_from_timestamp_milliseconds;
 use crate::instance;
 use crate::readers::{
@@ -79,44 +80,6 @@ fn optional_bytes<'py>(py: Python<'py>, value: Option<&[u8]>) -> Bound<'py, PyAn
     }
 }
 
-/// Reads values from `data` one after another, as the batch and record layouts
-/// prescribe.
-struct Cursor<'data> {
-    data: &'data [u8],
-    position: usize,
-}
-
-impl<'data> Cursor<'data> {
-    fn new(data: &'data [u8]) -> Self {
-        Self { data, position: 0 }
-    }
-
-    fn remaining(&self) -> &'data [u8] {
-        self.data.get(self.position..).unwrap_or(&[])
-    }
-
-    fn read<T, Reader>(&mut self, reader: Reader) -> PyResult<T>
-    where
-        Reader: FnOnce(&'data [u8]) -> SizedResult<T>,
-    {
-        let (value, size) = reader(self.remaining())?;
-        self.position += size;
-        Ok(value)
-    }
-
-    fn read_many<T, Reader>(&mut self, count: usize, mut reader: Reader) -> PyResult<Vec<T>>
-    where
-        Reader: FnMut(&'data [u8]) -> SizedResult<T>,
-    {
-        // A bogus count can't make this reserve more than a slot per remaining byte.
-        let mut values = Vec::with_capacity(count.min(self.remaining().len()));
-        for _ in 0..count {
-            values.push(self.read(&mut reader)?);
-        }
-        Ok(values)
-    }
-}
-
 fn internal_read_signed_compact_string_as_bytes_nullable(
     bytes: &[u8],
 ) -> SizedResult<Option<&[u8]>> {
@@ -161,7 +124,7 @@ fn internal_read_header<'py>(
             (intern!(py, "value"), optional_bytes(py, value)),
         ],
     )?;
-    Ok((header, cursor.position))
+    Ok((header, cursor.position()))
 }
 
 #[pyfunction]
@@ -182,7 +145,7 @@ fn internal_read_record<'py>(
 ) -> SizedResult<Bound<'py, PyAny>> {
     let mut cursor = Cursor::new(bytes);
     let record_length = cursor.read(internal_read_signed_varint)?;
-    let length_end = cursor.position;
+    let length_end = cursor.position();
     let attributes = cursor.read(internal_read_int8)?;
     let timestamp_delta = cursor.read(internal_read_signed_varlong)?;
     // A sum past the range of i64 is past the range of datetime too, which
@@ -212,7 +175,7 @@ fn internal_read_record<'py>(
         internal_read_header(py, classes, remaining)
     })?;
 
-    if usize::try_from(record_length).ok() != Some(cursor.position - length_end) {
+    if usize::try_from(record_length).ok() != Some(cursor.position() - length_end) {
         return Err(PyValueError::new_err(
             "Record data contains inconsistently sized data that does not match the \
              record length",
@@ -236,7 +199,7 @@ fn internal_read_record<'py>(
             (intern!(py, "headers"), untracked_tuple(py, headers)?),
         ],
     )?;
-    Ok((record, cursor.position))
+    Ok((record, cursor.position()))
 }
 
 #[pyfunction]
@@ -266,7 +229,7 @@ fn internal_read_batch<'py>(py: Python<'py>, bytes: &[u8]) -> SizedResult<Bound<
             "Invalid record batch length: {batch_length}"
         )));
     };
-    let batch_end = cursor.position + length;
+    let batch_end = cursor.position() + length;
     if bytes.len() < batch_end {
         return error_buffer_exhausted();
     }
@@ -278,7 +241,7 @@ fn internal_read_batch<'py>(py: Python<'py>, bytes: &[u8]) -> SizedResult<Bound<
         ));
     }
     let crc = cursor.read(internal_read_uint32)?;
-    let checksummed = bytes.get(cursor.position..batch_end).unwrap_or(&[]);
+    let checksummed = bytes.get(cursor.position()..batch_end).unwrap_or(&[]);
     if crc != crc32c::crc32c(checksummed) {
         return Err(PyValueError::new_err(
             "Checksum mismatch when reading record batch",
@@ -308,7 +271,7 @@ fn internal_read_batch<'py>(py: Python<'py>, bytes: &[u8]) -> SizedResult<Bound<
         internal_read_record(py, classes, remaining, base_timestamp, base_offset)
     })?;
 
-    if cursor.position != batch_end {
+    if cursor.position() != batch_end {
         return Err(PyValueError::new_err(
             "Record batch data contains inconsistently sized data that does not \
              match the batch length",
@@ -362,7 +325,7 @@ fn internal_read_batch<'py>(py: Python<'py>, bytes: &[u8]) -> SizedResult<Bound<
             (intern!(py, "records"), untracked_tuple(py, records)?),
         ],
     )?;
-    Ok((batch, cursor.position))
+    Ok((batch, cursor.position()))
 }
 
 #[pyfunction]

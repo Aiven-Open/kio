@@ -21,6 +21,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyString, PyTuple, PyType};
 
+use crate::cursor::Cursor;
 use crate::instance;
 use crate::py_imports;
 use crate::readers::{
@@ -35,14 +36,6 @@ use crate::readers::{
     internal_read_uint8, internal_read_uint16, internal_read_uint32, internal_read_uint64,
     tz_aware_from_i64,
 };
-
-/// Return `data[cursor..]`, or an empty slice when `cursor` is past the end.
-/// All internal readers return `BufferUnderflow` for an empty / too-short slice,
-/// so this safely converts the out-of-bounds case into the right error.
-#[inline(always)]
-fn slice_from(data: &[u8], cursor: usize) -> &[u8] {
-    data.get(cursor..).unwrap_or(&[])
-}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PrimitiveKind {
@@ -250,69 +243,62 @@ fn array_tuple(py: Python<'_>, items: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
     Ok(tuple.unbind())
 }
 
-/// Read the field described by `schema` from `data` starting at byte offset `cursor`.
-/// Returns `(value, bytes_consumed)`.  `data` is the full input slice acquired once at the
-/// call-site entry point; `cursor` is an absolute position within it.
+/// Read the field described by `schema` from the start of `bytes`.
+/// Returns `(value, bytes_consumed)`.
 pub(crate) fn read_field(
     py: Python<'_>,
     schema: &Arc<FieldSchema>,
-    data: &[u8],
-    cursor: usize,
+    bytes: &[u8],
 ) -> PyResult<(Py<PyAny>, usize)> {
     match schema.as_ref() {
-        FieldSchema::Primitive(kind) => read_primitive(py, *kind, slice_from(data, cursor)),
-        FieldSchema::Entity { schema } => parse_entity(py, schema, data, cursor),
+        FieldSchema::Primitive(kind) => read_primitive(py, *kind, bytes),
+        FieldSchema::Entity { schema } => parse_entity(py, schema, bytes),
         FieldSchema::CompactArray(inner) => {
-            let (len_opt, mut pos) = internal_read_compact_array_length(slice_from(data, cursor))?;
-            let Some(length) = len_opt else {
-                return Ok((py.None().into_pyobject(py)?.into_any().into(), pos));
+            let mut cursor = Cursor::new(bytes);
+            let Some(length) = cursor.read(internal_read_compact_array_length)? else {
+                return Ok((
+                    py.None().into_pyobject(py)?.into_any().into(),
+                    cursor.position(),
+                ));
             };
-            let length = bound_array_length(length, slice_from(data, cursor + pos))?;
-            let mut items = Vec::with_capacity(length);
-            for _ in 0..length {
-                let (item, sz) = read_field(py, inner, data, cursor + pos)?;
-                items.push(item);
-                pos += sz;
-            }
-            Ok((array_tuple(py, items)?, pos))
+            let length = bound_array_length(length, cursor.remaining())?;
+            let items = cursor.read_many(length, |remaining| read_field(py, inner, remaining))?;
+            Ok((array_tuple(py, items)?, cursor.position()))
         }
         FieldSchema::LegacyArray(inner) => {
-            let (length_i32, mut pos) = internal_read_int32(slice_from(data, cursor))?;
-            if length_i32 == -1 {
-                return Ok((py.None().into_pyobject(py)?.into_any().into(), pos));
+            let mut cursor = Cursor::new(bytes);
+            let length = cursor.read(internal_read_int32)?;
+            if length == -1 {
+                return Ok((
+                    py.None().into_pyobject(py)?.into_any().into(),
+                    cursor.position(),
+                ));
             }
-            if length_i32 < 0 {
+            if length < 0 {
                 return Err(PyValueError::new_err("negative array length"));
             }
-            let length = bound_array_length(length_i32 as usize, slice_from(data, cursor + pos))?;
-            let mut items = Vec::with_capacity(length);
-            for _ in 0..length {
-                let (item, sz) = read_field(py, inner, data, cursor + pos)?;
-                items.push(item);
-                pos += sz;
-            }
-            Ok((array_tuple(py, items)?, pos))
+            let length = bound_array_length(length as usize, cursor.remaining())?;
+            let items = cursor.read_many(length, |remaining| read_field(py, inner, remaining))?;
+            Ok((array_tuple(py, items)?, cursor.position()))
         }
     }
 }
 
-/// Parse one entity from `data` starting at absolute byte offset `base`.
+/// Parse one entity from the start of `bytes`.
 /// Returns `(entity, bytes_consumed)`.
 pub(crate) fn parse_entity(
     py: Python<'_>,
     schema: &EntitySchema,
-    data: &[u8],
-    base: usize,
+    bytes: &[u8],
 ) -> PyResult<(Py<PyAny>, usize)> {
-    let mut cursor: usize = base;
+    let mut cursor = Cursor::new(bytes);
 
     if schema.nullable {
-        let (marker, s) = internal_read_int8(slice_from(data, cursor))?;
-        cursor += s;
+        let marker = cursor.read(internal_read_int8)?;
         if marker == -1 {
             return Ok((
                 py.None().into_pyobject(py)?.into_any().into(),
-                cursor - base,
+                cursor.position(),
             ));
         }
     }
@@ -328,41 +314,32 @@ pub(crate) fn parse_entity(
     instance::untrack(&obj);
 
     for (py_name, field_schema) in &schema.field_schemas {
-        let (val, sz) = read_field(py, field_schema, data, cursor)?;
+        let val = cursor.read(|remaining| read_field(py, field_schema, remaining))?;
         instance::set_slot(&obj, py_name.bind(py), val.bind(py))?;
-        cursor += sz;
     }
 
     if !schema.flexible {
-        return Ok((obj.unbind(), cursor - base));
+        return Ok((obj.unbind(), cursor.position()));
     }
 
-    let (num_tagged, nsize) = readers::internal_read_unsigned_varint(slice_from(data, cursor))?;
-    cursor += nsize;
+    let num_tagged = cursor.read(readers::internal_read_unsigned_varint)?;
 
     let mut tagged_vals: Vec<Option<Py<PyAny>>> = (0..schema.tagged_field_defaults.len())
         .map(|_| None)
         .collect();
 
     for _ in 0..num_tagged {
-        let (field_tag, t1) = readers::internal_read_unsigned_varint(slice_from(data, cursor))?;
-        cursor += t1;
-        let (field_size, t2) = readers::internal_read_unsigned_varint(slice_from(data, cursor))?;
-        cursor += t2;
+        let field_tag = cursor.read(readers::internal_read_unsigned_varint)?;
+        let field_size = cursor.read(readers::internal_read_unsigned_varint)?;
         // Kafka adds tagged fields to existing API versions, and skips the ones it
         // doesn't know.
         let Some((idx, field_schema)) = schema.tagged_field_schemas.get(&u64::from(field_tag))
         else {
-            let field_size = field_size as usize;
-            if slice_from(data, cursor).len() < field_size {
-                return readers::error_buffer_exhausted();
-            }
-            cursor += field_size;
+            cursor.skip(field_size as usize)?;
             continue;
         };
-        let (val, sz) = read_field(py, field_schema, data, cursor)?;
+        let val = cursor.read(|remaining| read_field(py, field_schema, remaining))?;
         tagged_vals[*idx] = Some(val);
-        cursor += sz;
     }
 
     for (i, (py_name, implicit_default)) in schema.tagged_field_defaults.iter().enumerate() {
@@ -373,7 +350,7 @@ pub(crate) fn parse_entity(
         instance::set_slot(&obj, py_name.bind(py), &val)?;
     }
 
-    Ok((obj.unbind(), cursor - base))
+    Ok((obj.unbind(), cursor.position()))
 }
 
 fn primitive_kind_from_kafka(
