@@ -1,26 +1,30 @@
 //! Construct `uuid.UUID` from 16-byte wire values without running Python code.
 
-use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyModule, PyType};
 
-use crate::instance;
+use crate::instance::{self, Attribute};
 
-struct UuidClass {
+pub(crate) struct UuidClass {
     class: Py<PyType>,
+    pub(crate) int: Attribute,
+    is_safe: Attribute,
     /// `SafeUUID.unknown`, which `uuid.UUID` assigns to `is_safe` by default.
     unknown_safety: Py<PyAny>,
 }
 
 static UUID_CLASS: PyOnceLock<UuidClass> = PyOnceLock::new();
 
-fn uuid_class(py: Python<'_>) -> PyResult<&UuidClass> {
+pub(crate) fn uuid_class(py: Python<'_>) -> PyResult<&UuidClass> {
     UUID_CLASS.get_or_try_init(py, || {
         let module = PyModule::import(py, "uuid")?;
+        let class = module.getattr("UUID")?.cast_into::<PyType>()?;
         let safety = module.getattr("SafeUUID")?;
         Ok(UuidClass {
-            class: module.getattr("UUID")?.cast_into::<PyType>()?.unbind(),
+            int: Attribute::new(&class, "int")?,
+            is_safe: Attribute::new(&class, "is_safe")?,
+            class: class.unbind(),
             unknown_safety: safety.getattr("unknown")?.unbind(),
         })
     })
@@ -34,12 +38,10 @@ pub(crate) fn uuid_from_bytes(py: Python<'_>, bytes: &[u8; 16]) -> PyResult<Py<P
     // Like a frozen dataclass without a __dict__, a UUID raises on attribute writes.
     instance::untrack(&uuid);
     let int = u128::from_be_bytes(*bytes).into_pyobject(py)?;
-    instance::set_slot(&uuid, intern!(py, "int"), int.as_any())?;
-    instance::set_slot(
-        &uuid,
-        intern!(py, "is_safe"),
-        uuid_class.unknown_safety.bind(py),
-    )?;
+    uuid_class.int.set(&uuid, int.as_any())?;
+    uuid_class
+        .is_safe
+        .set(&uuid, uuid_class.unknown_safety.bind(py))?;
     Ok(uuid.unbind())
 }
 

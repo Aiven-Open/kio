@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from dataclasses import field
 from typing import ClassVar
+from typing import Final
 from typing import Generic
 from typing import TypeVar
 from typing import cast
@@ -20,6 +21,7 @@ from kio.serial.errors import OutOfBoundValue
 from kio.serial.writers import Writer
 from kio.serial.writers import compact_array_writer
 from kio.serial.writers import legacy_array_writer
+from kio.serial.writers import write_compact_array_length
 from kio.serial.writers import write_compact_string
 from kio.serial.writers import write_datetime_i64
 from kio.serial.writers import write_empty_tagged_fields
@@ -56,6 +58,8 @@ from kio.static.primitive import uvarint
 
 _I_contra = TypeVar("_I_contra", bound=int, contravariant=True)
 
+epoch: Final = datetime.datetime.fromtimestamp(0, datetime.UTC)
+
 
 class IntWriterContract(Generic[_I_contra]):
     write_function: Writer[_I_contra]
@@ -65,35 +69,48 @@ class IntWriterContract(Generic[_I_contra]):
     upper_limit_as_bytes: bytes
     zero_as_bytes: bytes
 
-    @property
-    def match_error_message(self) -> str:
-        return rf"format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-
-    @property
-    def upper_limit_error_message(self) -> str:
-        return self.match_error_message
-
-    @property
-    def lower_limit_error_message(self) -> str:
-        return self.match_error_message
+    def error_message(self, value: int) -> str:
+        return (
+            rf"^Value {value} is outside the range of \w+ "
+            rf"\({self.lower_limit} to {self.upper_limit}\)$"
+        )
 
     @classmethod
     def call_function(cls, buffer: io.BytesIO, value: int) -> None:
         cls.write_function(buffer, cast(_I_contra, value))
 
-    def test_raises_struct_error_when_exceeding_lower_limit(
+    def test_raises_out_of_bound_value_when_exceeding_lower_limit(
         self,
         buffer: io.BytesIO,
     ) -> None:
-        with pytest.raises(struct.error, match=self.lower_limit_error_message):
-            self.call_function(buffer, self.lower_limit - 1)
+        value = self.lower_limit - 1
+        with pytest.raises(OutOfBoundValue, match=self.error_message(value)):
+            self.call_function(buffer, value)
+        assert buffer.getvalue() == b""
 
-    def test_raises_struct_error_when_exceeding_upper_limit(
+    def test_raises_out_of_bound_value_when_exceeding_upper_limit(
         self,
         buffer: io.BytesIO,
     ) -> None:
-        with pytest.raises(struct.error, match=self.upper_limit_error_message):
-            self.call_function(buffer, self.upper_limit + 1)
+        value = self.upper_limit + 1
+        with pytest.raises(OutOfBoundValue, match=self.error_message(value)):
+            self.call_function(buffer, value)
+        assert buffer.getvalue() == b""
+
+    @pytest.mark.parametrize("value", [-(2**200), 2**200])
+    def test_raises_out_of_bound_value_for_value_past_128_bits(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+    ) -> None:
+        with pytest.raises(OutOfBoundValue, match=self.error_message(value)):
+            self.call_function(buffer, value)
+        assert buffer.getvalue() == b""
+
+    def test_raises_type_error_for_float(self, buffer: io.BytesIO) -> None:
+        with pytest.raises(TypeError):
+            self.call_function(buffer, cast(int, 1.0))
+        assert buffer.getvalue() == b""
 
     def test_can_encode_lower_limit(self, buffer: io.BytesIO) -> None:
         self.call_function(buffer, self.lower_limit)
@@ -146,14 +163,6 @@ class TestWriteInt64(IntWriterContract):
     upper_limit_as_bytes = b"\x7f\xff\xff\xff\xff\xff\xff\xff"
     zero_as_bytes = b"\x00\x00\x00\x00\x00\x00\x00\x00"
 
-    @property
-    def match_error_message(self) -> str:
-        return (
-            rf"^'q' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            else r"^int too large to convert$"
-        )
-
 
 class TestWriteUint8(IntWriterContract):
     write_function = staticmethod(write_uint8)
@@ -170,14 +179,6 @@ class TestWriteUint16(IntWriterContract):
     upper_limit = 2**16 - 1
     upper_limit_as_bytes = b"\xff\xff"
 
-    @property
-    def lower_limit_error_message(self) -> str:
-        return (
-            rf"^'H' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            else r"^argument out of range$"
-        )
-
 
 class TestWriteUint32(IntWriterContract):
     write_function = staticmethod(write_uint32)
@@ -186,14 +187,6 @@ class TestWriteUint32(IntWriterContract):
     upper_limit = 2**32 - 1
     upper_limit_as_bytes = b"\xff\xff\xff\xff"
 
-    @property
-    def lower_limit_error_message(self) -> str:
-        return (
-            rf"^'I' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            else r"^argument out of range$"
-        )
-
 
 class TestWriteUint64(IntWriterContract):
     write_function = staticmethod(write_uint64)
@@ -201,23 +194,6 @@ class TestWriteUint64(IntWriterContract):
     lower_limit_as_bytes = zero_as_bytes = b"\x00\x00\x00\x00\x00\x00\x00\x00"
     upper_limit = 2**64 - 1
     upper_limit_as_bytes = b"\xff\xff\xff\xff\xff\xff\xff\xff"
-
-    @property
-    def lower_limit_error_message(self) -> str:
-        return (
-            rf"^'Q' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            # Note: this error message is clearly incorrect prior to 3.12.
-            else "^int too large to convert$"
-        )
-
-    @property
-    def upper_limit_error_message(self) -> str:
-        return (
-            rf"^'Q' format requires {self.lower_limit} <= number <= {self.upper_limit}$"
-            if sys.version_info >= (3, 12)
-            else r"^int too large to convert$"
-        )
 
 
 class TestWriteUnsignedVarint:
@@ -382,6 +358,43 @@ class TestWriteEmptyTaggedFields:
         write_empty_tagged_fields(buffer)
         buffer.seek(0)
         assert buffer.read(1) == b"\x00"
+
+
+class TestWriteCompactArrayLength:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (None, b"\x00"),
+            (0, b"\x01"),
+            (127, b"\x80\x01"),
+            (2**32 - 2, b"\xff\xff\xff\xff\x0f"),
+        ],
+    )
+    def test_can_write_valid_value(
+        self,
+        buffer: io.BytesIO,
+        value: int | None,
+        expected: bytes,
+    ) -> None:
+        write_compact_array_length(buffer, value)
+        assert buffer.getvalue() == expected
+
+    @pytest.mark.parametrize(
+        ("value", "out_of_range"),
+        [(-1, -1), (2**32 - 1, 2**32)],
+    )
+    def test_raises_out_of_bound_value_for_length_outside_u32(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+        out_of_range: int,
+    ) -> None:
+        with pytest.raises(
+            OutOfBoundValue,
+            match=rf"^Value {out_of_range} is outside the range of u32",
+        ):
+            write_compact_array_length(buffer, value)
+        assert buffer.getvalue() == b""
 
 
 class TestWriteNullableCompactString:
@@ -588,6 +601,11 @@ class TestWriteErrorCode:
         buffer.seek(0)
         assert buffer.read(2) == expected_bytes
 
+    def test_raises_type_error_for_integer(self, buffer: io.BytesIO) -> None:
+        with pytest.raises(TypeError, match=r"^1 is not an ErrorCode$"):
+            write_error_code(buffer, 1)  # type: ignore[arg-type]
+        assert buffer.getvalue() == b""
+
 
 class TestWriteTimedeltaI32:
     @pytest.mark.parametrize(
@@ -595,6 +613,8 @@ class TestWriteTimedeltaI32:
         (
             (datetime.timedelta(), b"\x00\x00\x00\x00"),
             (datetime.timedelta(milliseconds=1), b"\x00\x00\x00\x01"),
+            (datetime.timedelta(microseconds=999), b"\x00\x00\x00\x00"),
+            (datetime.timedelta(microseconds=-1), b"\xff\xff\xff\xff"),
         ),
     )
     def test_can_write_timedelta(
@@ -607,6 +627,17 @@ class TestWriteTimedeltaI32:
         buffer.seek(0)
         assert buffer.read(4) == expected_bytes
 
+    def test_raises_out_of_bound_value_for_value_outside_i32(
+        self,
+        buffer: io.BytesIO,
+    ) -> None:
+        value = cast(i32Timedelta, datetime.timedelta(milliseconds=2**31))
+        with pytest.raises(
+            OutOfBoundValue,
+            match=r"^Value 2147483648 is outside the range of i32 ",
+        ):
+            write_timedelta_i32(buffer, value)
+
 
 class TestWriteTimedeltaI64:
     @pytest.mark.parametrize(
@@ -614,6 +645,14 @@ class TestWriteTimedeltaI64:
         (
             (datetime.timedelta(), b"\x00\x00\x00\x00\x00\x00\x00\x00"),
             (datetime.timedelta(milliseconds=1), b"\x00\x00\x00\x00\x00\x00\x00\x01"),
+            (
+                datetime.timedelta(microseconds=999),
+                b"\x00\x00\x00\x00\x00\x00\x00\x00",
+            ),
+            (
+                datetime.timedelta(microseconds=-1),
+                b"\xff\xff\xff\xff\xff\xff\xff\xff",
+            ),
         ),
     )
     def test_can_write_timedelta(
@@ -636,8 +675,23 @@ class TestWriteDatetimeI64:
                 b"\x00\x00\x01\x8f\xbf.\xb3\xa0",
             ),
             (
-                datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC),
+                epoch,
                 b"\x00\x00\x00\x00\x00\x00\x00\x00",
+            ),
+            (
+                datetime.datetime(2024, 5, 28, 12, 31, 0, 999, tzinfo=datetime.UTC),
+                b"\x00\x00\x01\x8f\xbf.\xb3\xa0",
+            ),
+            (
+                datetime.datetime(
+                    2024,
+                    5,
+                    28,
+                    14,
+                    31,
+                    tzinfo=datetime.timezone(datetime.timedelta(hours=2)),
+                ),
+                b"\x00\x00\x01\x8f\xbf.\xb3\xa0",
             ),
         ),
     )
@@ -651,6 +705,19 @@ class TestWriteDatetimeI64:
         buffer.seek(0)
         assert buffer.read(8) == expected_bytes
 
+    def test_raises_type_error_for_naive_datetime(self, buffer: io.BytesIO) -> None:
+        with pytest.raises(TypeError, match=r"offset-naive and offset-aware"):
+            write_datetime_i64(buffer, datetime.datetime(2024, 5, 28, 12, 31))
+
+    def test_raises_out_of_bound_value_for_datetime_before_epoch(
+        self,
+        buffer: io.BytesIO,
+    ) -> None:
+        value = epoch - datetime.timedelta(microseconds=1)
+        with pytest.raises(OutOfBoundValue, match=r"^Cannot write negative timestamp$"):
+            write_datetime_i64(buffer, value)
+        assert buffer.getvalue() == b""
+
 
 class TestWriteNullableDatetimeI64:
     @pytest.mark.parametrize(
@@ -662,7 +729,7 @@ class TestWriteNullableDatetimeI64:
                 b"\x00\x00\x01\x8f\xbf.\xb3\xa0",
             ),
             (
-                datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC),
+                epoch,
                 b"\x00\x00\x00\x00\x00\x00\x00\x00",
             ),
         ),
@@ -676,3 +743,12 @@ class TestWriteNullableDatetimeI64:
         write_nullable_datetime_i64(buffer, value)
         buffer.seek(0)
         assert buffer.read(8) == expected_bytes
+
+    def test_raises_out_of_bound_value_for_datetime_before_epoch(
+        self,
+        buffer: io.BytesIO,
+    ) -> None:
+        value = epoch - datetime.timedelta(microseconds=1)
+        with pytest.raises(OutOfBoundValue, match=r"^Cannot write negative timestamp$"):
+            write_nullable_datetime_i64(buffer, value)
+        assert buffer.getvalue() == b""

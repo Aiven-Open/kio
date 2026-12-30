@@ -1,8 +1,10 @@
 import io
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 from typing import ClassVar
+from typing import NoReturn
 from typing import cast
 
 import pytest
@@ -130,15 +132,22 @@ def test_can_serialize_legacy_primitive_array(buffer: io.BytesIO) -> None:
 def test_serializing_raises_out_of_bound_error_for_too_large_array(
     buffer: io.BytesIO,
 ) -> None:
-    class LargeCollection:
+    class LargeCollection(Sequence[u8]):
         def __len__(self) -> int:
             return i32.__high__ + 1
+
+        def __getitem__(self, index: object) -> NoReturn:
+            raise NotImplementedError
 
     instance = Flat(values=cast(tuple[u8, ...], LargeCollection()))
     writer = entity_writer(Flat)
 
-    with pytest.raises(OutOfBoundValue, match=r"too long for legacy array format"):
+    with pytest.raises(
+        OutOfBoundValue,
+        match=r"^Sequence is too long for legacy array format \(2147483648 > ",
+    ):
         writer(buffer, instance)
+    assert buffer.getvalue() == b""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

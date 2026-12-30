@@ -5,14 +5,13 @@
 //! <https://kafka.apache.org/documentation/#recordbatch>
 
 use pyo3::exceptions::PyValueError;
-use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBytes, PyModule, PyString, PyTuple, PyType};
+use pyo3::types::{PyBytes, PyModule, PyTuple, PyType};
 
 use crate::cursor::Cursor;
 use crate::datetime::datetime_from_timestamp_milliseconds;
-use crate::instance;
+use crate::instance::{self, Attribute};
 use crate::readers::{
     InputBuffer, SizedResult, error_buffer_exhausted, internal_read_int8, internal_read_int16,
     internal_read_int32, internal_read_int64, internal_read_signed_varint,
@@ -23,42 +22,101 @@ pub(crate) const MAGIC: i8 = 2;
 /// The attribute bits that hold the codec the records are compressed with.
 pub(crate) const COMPRESSION_CODEC_MASK: i16 = 0b111;
 
-struct RecordClasses {
+/// Define a struct that holds an [`Attribute`] for each of the listed fields of a
+/// record class.
+macro_rules! record_fields {
+    ($fields:ident { $($field:ident),+ $(,)? }) => {
+        pub(crate) struct $fields {
+            $(pub(crate) $field: Attribute,)+
+        }
+
+        impl $fields {
+            fn new(class: &Bound<'_, PyType>) -> PyResult<Self> {
+                Ok(Self {
+                    $($field: Attribute::new(class, stringify!($field))?,)+
+                })
+            }
+        }
+    };
+}
+
+record_fields!(HeaderFields { key, value });
+record_fields!(RecordFields {
+    attributes,
+    timestamp,
+    offset,
+    key,
+    value,
+    headers,
+});
+record_fields!(BatchFields {
+    base_offset,
+    batch_length,
+    partition_leader_epoch,
+    crc,
+    attributes,
+    last_offset_delta,
+    base_timestamp,
+    max_timestamp,
+    producer_id,
+    producer_epoch,
+    base_sequence,
+    records,
+});
+record_fields!(NewBatchFields {
+    producer_id,
+    producer_epoch,
+    partition_leader_epoch,
+    base_sequence,
+    records,
+    attributes,
+});
+
+/// The record classes that the readers build, and the fields of every record class,
+/// including `NewRecordBatch`, which only the writers read.
+pub(crate) struct RecordClasses {
     batch: Py<PyType>,
     record: Py<PyType>,
     header: Py<PyType>,
+    pub(crate) batch_fields: BatchFields,
+    pub(crate) new_batch_fields: NewBatchFields,
+    pub(crate) record_fields: RecordFields,
+    pub(crate) header_fields: HeaderFields,
 }
 
 static RECORD_CLASSES: PyOnceLock<RecordClasses> = PyOnceLock::new();
 
-fn record_classes(py: Python<'_>) -> PyResult<&RecordClasses> {
+pub(crate) fn record_classes(py: Python<'_>) -> PyResult<&RecordClasses> {
     RECORD_CLASSES.get_or_try_init(py, || {
         let module = PyModule::import(py, "kio.records.schema")?;
+        let class =
+            |name: &str| -> PyResult<_> { Ok(module.getattr(name)?.cast_into::<PyType>()?) };
+        let batch = class("RecordBatch")?;
+        let record = class("Record")?;
+        let header = class("RecordHeader")?;
         Ok(RecordClasses {
-            batch: module
-                .getattr("RecordBatch")?
-                .cast_into::<PyType>()?
-                .unbind(),
-            record: module.getattr("Record")?.cast_into::<PyType>()?.unbind(),
-            header: module
-                .getattr("RecordHeader")?
-                .cast_into::<PyType>()?
-                .unbind(),
+            batch_fields: BatchFields::new(&batch)?,
+            new_batch_fields: NewBatchFields::new(&class("NewRecordBatch")?)?,
+            record_fields: RecordFields::new(&record)?,
+            header_fields: HeaderFields::new(&header)?,
+            batch: batch.unbind(),
+            record: record.unbind(),
+            header: header.unbind(),
         })
     })
 }
 
-/// Build an instance of `class` with the given slots, without calling the class.
+/// Build an instance of `class` with the given fields, without calling the class.
 fn instantiate<'py, const N: usize>(
     class: &Bound<'py, PyType>,
-    slots: [(&Bound<'py, PyString>, Bound<'py, PyAny>); N],
+    fields: [(&Attribute, Bound<'py, PyAny>); N],
 ) -> PyResult<Bound<'py, PyAny>> {
     let object = instance::allocate(class)?;
     // The record classes are frozen dataclasses without a __dict__, which nothing but
     // object.__setattr__ can put in a reference cycle.
     instance::untrack(&object);
-    for (name, value) in slots {
-        instance::set_slot(&object, name, &value)?;
+    for (attribute, value) in fields {
+        attribute.set(&object, &value)?;
     }
     Ok(object)
 }
@@ -117,11 +175,12 @@ fn internal_read_header<'py>(
     let mut cursor = Cursor::new(bytes);
     let key = cursor.read(internal_read_signed_compact_string_as_bytes_nullable)?;
     let value = cursor.read(internal_read_signed_compact_string_as_bytes_nullable)?;
+    let fields = &classes.header_fields;
     let header = instantiate(
         classes.header.bind(py),
         [
-            (intern!(py, "key"), optional_bytes(py, key)),
-            (intern!(py, "value"), optional_bytes(py, value)),
+            (&fields.key, optional_bytes(py, key)),
+            (&fields.value, optional_bytes(py, value)),
         ],
     )?;
     Ok((header, cursor.position()))
@@ -182,21 +241,19 @@ fn internal_read_record<'py>(
         ));
     }
 
+    let fields = &classes.record_fields;
     let record = instantiate(
         classes.record.bind(py),
         [
+            (&fields.attributes, attributes.into_pyobject(py)?.into_any()),
             (
-                intern!(py, "attributes"),
-                attributes.into_pyobject(py)?.into_any(),
-            ),
-            (
-                intern!(py, "timestamp"),
+                &fields.timestamp,
                 datetime_from_timestamp_milliseconds(py, timestamp_ms)?.into_bound(py),
             ),
-            (intern!(py, "offset"), offset.into_pyobject(py)?.into_any()),
-            (intern!(py, "key"), optional_bytes(py, key)),
-            (intern!(py, "value"), optional_bytes(py, value)),
-            (intern!(py, "headers"), untracked_tuple(py, headers)?),
+            (&fields.offset, offset.into_pyobject(py)?.into_any()),
+            (&fields.key, optional_bytes(py, key)),
+            (&fields.value, optional_bytes(py, value)),
+            (&fields.headers, untracked_tuple(py, headers)?),
         ],
     )?;
     Ok((record, cursor.position()))
@@ -278,51 +335,49 @@ fn internal_read_batch<'py>(py: Python<'py>, bytes: &[u8]) -> SizedResult<Bound<
         ));
     }
 
+    let fields = &classes.batch_fields;
     let batch = instantiate(
         classes.batch.bind(py),
         [
             (
-                intern!(py, "base_offset"),
+                &fields.base_offset,
                 base_offset.into_pyobject(py)?.into_any(),
             ),
             (
-                intern!(py, "batch_length"),
+                &fields.batch_length,
                 batch_length.into_pyobject(py)?.into_any(),
             ),
             (
-                intern!(py, "partition_leader_epoch"),
+                &fields.partition_leader_epoch,
                 partition_leader_epoch.into_pyobject(py)?.into_any(),
             ),
-            (intern!(py, "crc"), crc.into_pyobject(py)?.into_any()),
+            (&fields.crc, crc.into_pyobject(py)?.into_any()),
+            (&fields.attributes, attributes.into_pyobject(py)?.into_any()),
             (
-                intern!(py, "attributes"),
-                attributes.into_pyobject(py)?.into_any(),
-            ),
-            (
-                intern!(py, "last_offset_delta"),
+                &fields.last_offset_delta,
                 last_offset_delta.into_pyobject(py)?.into_any(),
             ),
             (
-                intern!(py, "base_timestamp"),
+                &fields.base_timestamp,
                 base_timestamp.into_pyobject(py)?.into_any(),
             ),
             (
-                intern!(py, "max_timestamp"),
+                &fields.max_timestamp,
                 max_timestamp.into_pyobject(py)?.into_any(),
             ),
             (
-                intern!(py, "producer_id"),
+                &fields.producer_id,
                 producer_id.into_pyobject(py)?.into_any(),
             ),
             (
-                intern!(py, "producer_epoch"),
+                &fields.producer_epoch,
                 producer_epoch.into_pyobject(py)?.into_any(),
             ),
             (
-                intern!(py, "base_sequence"),
+                &fields.base_sequence,
                 base_sequence.into_pyobject(py)?.into_any(),
             ),
-            (intern!(py, "records"), untracked_tuple(py, records)?),
+            (&fields.records, untracked_tuple(py, records)?),
         ],
     )?;
     Ok((batch, cursor.position()))
