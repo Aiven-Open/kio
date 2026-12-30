@@ -12,7 +12,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 crc32c = "0.6.9"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+lz4_flex = "0.14.2"
 pyo3 = "0.29.0"
+snap = "1.1.2"
+zstd = { version = "0.14.6", default-features = false }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

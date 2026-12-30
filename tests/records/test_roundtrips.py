@@ -47,8 +47,12 @@ def timestamp_from_milliseconds(timestamp_ms: int) -> TZAwareMicros:
             ),
             min_size=1,
         ).map(tuple),
-        attributes=from_type(i16).map(
-            lambda attributes: i16(attributes & ~RecordBatch.compression_codec_mask)
+        attributes=builds(
+            lambda attributes, codec: i16(
+                attributes & ~RecordBatch.compression_codec_mask | codec
+            ),
+            from_type(i16),
+            integers(min_value=0, max_value=4),
         ),
     )
 )
