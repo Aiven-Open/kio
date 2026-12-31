@@ -19,9 +19,9 @@ use crate::readers::{
     internal_read_signed_varlong, internal_read_uint32, kio_errors,
 };
 
-const MAGIC: i8 = 2;
+pub(crate) const MAGIC: i8 = 2;
 /// The attribute bits that hold the codec the records are compressed with.
-const COMPRESSION_CODEC_MASK: i16 = 0b111;
+pub(crate) const COMPRESSION_CODEC_MASK: i16 = 0b111;
 
 struct RecordClasses {
     batch: Py<PyType>,
