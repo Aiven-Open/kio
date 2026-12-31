@@ -1,4 +1,5 @@
 import datetime
+import gc
 import io
 import uuid
 
@@ -334,6 +335,20 @@ def test_can_parse_nested_entity_array(buffer: io.BytesIO) -> None:
             Child(name="second child"),
         ),
     )
+
+
+def test_leaves_entities_and_arrays_untracked(buffer: io.BytesIO) -> None:
+    write_compact_string(buffer, "parent name")
+    write_compact_array_length(buffer, 1)
+    write_compact_string(buffer, "child name")
+    write_empty_tagged_fields(buffer)  # child fields
+    write_empty_tagged_fields(buffer)  # parent fields
+
+    instance, _ = entity_reader(MultiParent)(buffer.getvalue(), 0)
+
+    assert not gc.is_tracked(instance)
+    assert not gc.is_tracked(instance.children)
+    assert not gc.is_tracked(instance.children[0])
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

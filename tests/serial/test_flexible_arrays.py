@@ -4,8 +4,11 @@ from dataclasses import dataclass
 from dataclasses import field
 from typing import ClassVar
 
+import pytest
+
 from kio.serial import entity_reader
 from kio.serial import entity_writer
+from kio.serial.errors import BufferUnderflow
 from kio.serial.readers import read_compact_array_length
 from kio.serial.readers import read_compact_string
 from kio.serial.readers import read_int32
@@ -130,6 +133,15 @@ def test_can_parse_flexible_primitive_array(buffer: io.BytesIO) -> None:
 
     assert size == buffer.tell()
     assert instance == Flat(values=(u8(123), u8(0), u8(255)))
+
+
+def test_raises_buffer_underflow_for_array_length_exceeding_buffer(
+    buffer: io.BytesIO,
+) -> None:
+    write_compact_array_length(buffer, 2**32 - 2)
+
+    with pytest.raises(BufferUnderflow, match=r"^Array length 4294967294 exceeds"):
+        entity_reader(Flat)(buffer.getvalue(), 0)
 
 
 def test_can_serialize_flexible_primitive_array() -> None:

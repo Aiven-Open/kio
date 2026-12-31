@@ -11,4 +11,8 @@ name = "_kio_native"
 crate-type = ["cdylib"]
 
 [dependencies]
+crc32c = "0.6.9"
 pyo3 = "0.29.0"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

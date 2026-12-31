@@ -35,6 +35,8 @@ from kio.serial.writers import write_nullable_compact_string
 from kio.serial.writers import write_nullable_datetime_i64
 from kio.serial.writers import write_nullable_legacy_bytes
 from kio.serial.writers import write_nullable_legacy_string
+from kio.serial.writers import write_signed_varint
+from kio.serial.writers import write_signed_varlong
 from kio.serial.writers import write_timedelta_i32
 from kio.serial.writers import write_timedelta_i64
 from kio.serial.writers import write_uint8
@@ -231,7 +233,7 @@ class TestWriteUnsignedVarint:
             (12345, b"\xb9`"),
             (54321, b"\xb1\xa8\x03"),
             (2147483647, b"\xff\xff\xff\xff\x07"),
-            (2**35 - 1, b"\xff\xff\xff\xff\x7f"),
+            (2**32 - 1, b"\xff\xff\xff\xff\x0f"),
         ],
     )
     def test_can_write_valid_value(
@@ -243,6 +245,15 @@ class TestWriteUnsignedVarint:
         write_unsigned_varint(buffer, value)
         buffer.seek(0)
         assert buffer.read(1000) == expected
+
+    @pytest.mark.parametrize("value", [-1, 2**32])
+    def test_raises_out_of_bound_value_for_value_outside_u32(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+    ) -> None:
+        with pytest.raises(OutOfBoundValue, match=r"^Value -?\d+ is outside the range"):
+            write_unsigned_varint(buffer, cast(uvarint, value))
 
 
 class TestWriteUnsignedVarlong:
@@ -258,18 +269,89 @@ class TestWriteUnsignedVarlong:
             (12345, b"\xb9`"),
             (54321, b"\xb1\xa8\x03"),
             (2147483647, b"\xff\xff\xff\xff\x07"),
-            (2**70 - 1, b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f"),
+            (2**64 - 1, b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01"),
         ],
     )
     def test_can_write_valid_value(
         self,
         buffer: io.BytesIO,
-        value: uvarint,
+        value: int,
         expected: bytes,
     ) -> None:
         write_unsigned_varlong(buffer, value)
         buffer.seek(0)
         assert buffer.read(1000) == expected
+
+    @pytest.mark.parametrize("value", [-1, 2**64])
+    def test_raises_out_of_bound_value_for_value_outside_u64(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+    ) -> None:
+        with pytest.raises(OutOfBoundValue, match=r"^Value -?\d+ is outside the range"):
+            write_unsigned_varlong(buffer, value)
+
+
+class TestWriteSignedVarint:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (0, b"\x00"),
+            (-1, b"\x01"),
+            (1, b"\x02"),
+            (2**31 - 1, b"\xfe\xff\xff\xff\x0f"),
+            (-(2**31), b"\xff\xff\xff\xff\x0f"),
+        ],
+    )
+    def test_can_write_valid_value(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+        expected: bytes,
+    ) -> None:
+        write_signed_varint(buffer, value)
+        buffer.seek(0)
+        assert buffer.read(1000) == expected
+
+    @pytest.mark.parametrize("value", [-(2**31) - 1, 2**31])
+    def test_raises_out_of_bound_value_for_value_outside_i32(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+    ) -> None:
+        with pytest.raises(OutOfBoundValue, match=r"^Value -?\d+ is outside the range"):
+            write_signed_varint(buffer, value)
+
+
+class TestWriteSignedVarlong:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (0, b"\x00"),
+            (-1, b"\x01"),
+            (1, b"\x02"),
+            (2**63 - 1, b"\xfe\xff\xff\xff\xff\xff\xff\xff\xff\x01"),
+            (-(2**63), b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01"),
+        ],
+    )
+    def test_can_write_valid_value(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+        expected: bytes,
+    ) -> None:
+        write_signed_varlong(buffer, value)
+        buffer.seek(0)
+        assert buffer.read(1000) == expected
+
+    @pytest.mark.parametrize("value", [-(2**63) - 1, 2**63])
+    def test_raises_out_of_bound_value_for_value_outside_i64(
+        self,
+        buffer: io.BytesIO,
+        value: int,
+    ) -> None:
+        with pytest.raises(OutOfBoundValue, match=r"^Value -?\d+ is outside the range"):
+            write_signed_varlong(buffer, value)
 
 
 class TestWriteFloat64:
